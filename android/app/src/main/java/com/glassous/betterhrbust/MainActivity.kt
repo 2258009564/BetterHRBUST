@@ -70,6 +70,7 @@ import com.glassous.betterhrbust.core.ui.isTabletDevice
 import com.glassous.betterhrbust.core.ui.theme.BetterHRBUSTTheme
 import com.glassous.betterhrbust.core.ui.theme.AppMotion
 import com.glassous.betterhrbust.feature.academic.AcademicHubScreen
+import com.glassous.betterhrbust.feature.ai.AiAssistantScreen
 import com.glassous.betterhrbust.feature.auth.AuthScreen
 import com.glassous.betterhrbust.feature.auth.ReLoginOverlay
 import com.glassous.betterhrbust.feature.auth.SessionExpiredBanner
@@ -545,9 +546,9 @@ fun MainAppScaffold(
                     // 统一套 SecondaryPageSurface，返回时整页不透明滑出并带圆角
                     composable<NoticeImportRoute> {
                         SecondaryPageSurface {
-                            NoticeImportScreen(
+                            AiAssistantScreen(
                                 onBack = { navController.popBackStack() },
-                                onSaved = { targetWeek, targetDay, feedback ->
+                                onJumpToTimetable = { targetWeek, targetDay, feedback ->
                                     pendingTimetableJump = TimetableJumpRequest(
                                         week = targetWeek,
                                         day = targetDay,
@@ -821,7 +822,7 @@ fun MainPagerScreen(
             vertical = isTablet,
             leadingAction = NavigationDockLeadingAction(
                 glyph = Icons.Default.AutoAwesome,
-                contentDescription = "AI 导入调课或补课通知",
+                contentDescription = "打开 AI 教务助手",
                 onClick = onOpenNoticeImport
             ),
             // 仅平板：手动展开 / 折叠后持久化，并停止被自动行为改变（直到下次冷启动）；
