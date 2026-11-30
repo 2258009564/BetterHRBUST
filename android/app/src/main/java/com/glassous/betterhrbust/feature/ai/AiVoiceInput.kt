@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -23,10 +24,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 
 /**
- * Android 原生语音输入控制器：
- * - 优先使用系统 [SpeechRecognizer] 实现边说边出字（实时 partial results）；
- * - 若设备无后台语音识别服务（如部分精简 ROM 或模拟器），自动降级拉起系统 [RecognizerIntent.ACTION_RECOGNIZE_SPEECH] 语音弹窗；
- * - 若两者均不可用，给出温和提示，绝不崩溃。
+ * Android 原生语音输入控制器（4 级渐进降级，适配原生 Android / 三星 / 澎湃 OS 等国产 ROM）：
+ * 1. 优先使用系统 [SpeechRecognizer] 实时边说边出字；
+ * 2. 若无云端服务但系统支持端侧离线识别（Android 12+），自动启用 `createOnDeviceSpeechRecognizer`；
+ * 3. 若后台识别服务不可用或报错，直接尝试拉起系统 [RecognizerIntent.ACTION_RECOGNIZE_SPEECH] 语音弹窗；
+ * 4. 若国产 ROM 未安装任何系统语音服务，触发 [onUnavailableFallback]：
+ *    自动聚焦输入框弹起键盘（方便直点输入法自带语音键）并在输入栏上方展示清晰引导卡片，绝不出现“按不下去/无反应”。
  */
 @Stable
 class VoiceInputController(
@@ -39,11 +42,13 @@ class VoiceInputController(
 @Composable
 fun rememberVoiceInputController(
     onFinalText: (String) -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    onUnavailableFallback: (String) -> Unit
 ): VoiceInputController {
     val context = LocalContext.current
     val latestOnFinal by rememberUpdatedState(onFinalText)
     val latestOnError by rememberUpdatedState(onError)
+    val latestOnUnavailable by rememberUpdatedState(onUnavailableFallback)
 
     var isListening by remember { mutableStateOf(false) }
     var partialText by remember { mutableStateOf("") }
@@ -88,29 +93,35 @@ fun rememberVoiceInputController(
 
     fun launchFallbackSpeechActivity() {
         val intent = buildSpeechIntent(context)
-        val resolved = intent.resolveActivity(context.packageManager)
-        if (resolved == null) {
-            latestOnError("当前设备未安装系统语音识别服务，可使用输入法自带语音或键盘输入")
-            return
-        }
-        runCatching {
+        val launched = runCatching {
             speechActivityLauncher.launch(intent)
-        }.onFailure {
-            latestOnError("拉起系统语音输入失败，可使用输入法语音输入")
+        }.isSuccess
+        if (!launched) {
+            latestOnUnavailable(
+                "当前系统未安装独立语音识别服务（国产 ROM 常见），已为你调起输入框，可直接点键盘上的麦克风语音输入"
+            )
         }
     }
 
-    fun startDirectListening() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            launchFallbackSpeechActivity()
-            return
+    fun createAvailableRecognizer(ctx: Context): SpeechRecognizer? {
+        if (SpeechRecognizer.isRecognitionAvailable(ctx)) {
+            runCatching { SpeechRecognizer.createSpeechRecognizer(ctx) }.getOrNull()?.let { return it }
         }
-        destroyRecognizer()
-        val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
+        ) {
+            runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx) }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    fun startDirectListening() {
+        val sr = createAvailableRecognizer(context)
         if (sr == null) {
             launchFallbackSpeechActivity()
             return
         }
+        destroyRecognizer()
         recognizer = sr
         isListening = true
         partialText = ""
@@ -190,7 +201,7 @@ fun rememberVoiceInputController(
         if (granted) {
             startDirectListening()
         } else {
-            latestOnError("未授予麦克风权限，无法开启语音输入")
+            latestOnUnavailable("未授予麦克风权限，也可直接点键盘上的输入法语音按钮输入")
         }
     }
 
@@ -198,34 +209,29 @@ fun rememberVoiceInputController(
         onDispose { destroyRecognizer() }
     }
 
-    val toggle = remember(context) {
-        {
-            if (isListening) {
-                val captured = partialText.trim()
-                runCatching { recognizer?.stopListening() }
-                if (captured.isNotEmpty()) {
-                    destroyRecognizer()
-                    latestOnFinal(captured)
-                } else {
-                    destroyRecognizer()
-                }
+    // 每次重组保持最新回调引用，避免 remember(context) 持有过期 launcher/闭包
+    val toggle: () -> Unit = {
+        if (isListening) {
+            val captured = partialText.trim()
+            runCatching { recognizer?.stopListening() }
+            destroyRecognizer()
+            if (captured.isNotEmpty()) {
+                latestOnFinal(captured)
+            }
+        } else {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                startDirectListening()
             } else {
-                val granted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (granted) {
-                    startDirectListening()
-                } else {
-                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
     }
 
-    val stop = remember {
-        { destroyRecognizer() }
-    }
+    val stop: () -> Unit = { destroyRecognizer() }
 
     return VoiceInputController(
         isListening = isListening,

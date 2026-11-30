@@ -26,18 +26,21 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -100,6 +103,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -107,8 +112,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -119,6 +128,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.glassous.betterhrbust.core.model.TimetableCell
 import com.glassous.betterhrbust.core.ui.LocalTopContentInset
+import com.glassous.betterhrbust.core.ui.registerInputField
 import com.glassous.betterhrbust.core.ui.components.BentoAccentCard
 import com.glassous.betterhrbust.core.ui.components.FloatingBottomSheet
 import com.glassous.betterhrbust.core.ui.components.FloatingSheetSectionPosition
@@ -149,12 +159,17 @@ fun AiAssistantScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val inputFocusRequester = remember { FocusRequester() }
     val vm: AiAssistantViewModel = viewModel()
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showCropSheet by remember { mutableStateOf(false) }
+    var voiceNoticeTip by remember { mutableStateOf("") }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -166,13 +181,26 @@ fun AiAssistantScreen(
 
     val voiceController = rememberVoiceInputController(
         onFinalText = { spoken ->
+            voiceNoticeTip = ""
             val current = vm.inputText.trim()
             vm.inputText = if (current.isEmpty()) spoken else "$current $spoken"
         },
         onError = { err ->
-            vm.transientToast = err
+            voiceNoticeTip = err
+        },
+        onUnavailableFallback = { tip ->
+            voiceNoticeTip = tip
+            // 国产 ROM 未安装系统语音引擎时，立刻聚焦输入框并拉起输入法键盘（方便直点输入法语音键）
+            runCatching { inputFocusRequester.requestFocus() }
+            keyboardController?.show()
         }
     )
+
+    val triggerVoiceInput: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        voiceNoticeTip = ""
+        voiceController.toggleListening()
+    }
 
     LaunchedEffect(vm.transientToast) {
         if (vm.transientToast.isNotBlank()) {
@@ -182,11 +210,16 @@ fun AiAssistantScreen(
         }
     }
 
-    // 有新消息或卡片更新时自动平滑滚至底部
+    // 键盘弹出或有新消息/卡片更新时自动滚至最新一条，避免最新回复被键盘遮挡
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     val lastMsg = vm.messages.lastOrNull()
-    val scrollKey = Pair(vm.messages.size, (lastMsg as? AiChatMessage.Assistant)?.let {
-        it.markdown.length + it.toolTraces.size * 100 + it.proposals.size * 1000
-    } ?: 0)
+    val scrollKey = Triple(
+        vm.messages.size,
+        (lastMsg as? AiChatMessage.Assistant)?.let {
+            it.markdown.length + it.toolTraces.size * 100 + it.proposals.size * 1000
+        } ?: 0,
+        imeBottomPx > 0
+    )
     LaunchedEffect(scrollKey) {
         if (vm.messages.isNotEmpty()) {
             listState.animateScrollToItem(vm.messages.lastIndex)
@@ -197,7 +230,6 @@ fun AiAssistantScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(
@@ -221,7 +253,7 @@ fun AiAssistantScreen(
                         onPickImage = {
                             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        onStartVoice = { voiceController.toggleListening() },
+                        onStartVoice = triggerVoiceInput,
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 760.dp)
@@ -262,21 +294,29 @@ fun AiAssistantScreen(
                 }
             }
 
-            // 底部多模态输入区（文字 + 语音 + 图片 + 裁剪预览）
+            // 底部多模态输入区（严格对齐 ime ∪ navigationBars，消除双倍键盘留白与顶栏偏移）
             AiComposerDock(
                 inputText = vm.inputText,
-                onInputChange = { vm.inputText = it },
+                onInputChange = {
+                    vm.inputText = it
+                    if (voiceNoticeTip.isNotBlank() && it.isNotEmpty()) voiceNoticeTip = ""
+                },
+                inputFocusRequester = inputFocusRequester,
                 isResponding = vm.isResponding,
                 isDecodingImage = vm.isDecodingImage,
                 pendingBitmap = vm.pendingBitmap,
                 hasCrop = vm.pendingCropRange.start > 0.01f || vm.pendingCropRange.endInclusive < 0.99f,
                 voiceController = voiceController,
+                voiceNoticeTip = voiceNoticeTip,
+                onDismissVoiceTip = { voiceNoticeTip = "" },
+                onTriggerVoice = triggerVoiceInput,
                 onPickImage = {
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onOpenCrop = { showCropSheet = true },
                 onClearImage = { vm.clearPendingImage() },
                 onSend = {
+                    voiceNoticeTip = ""
                     if (voiceController.isListening) voiceController.stopListening()
                     vm.sendMessage()
                 },
@@ -284,7 +324,7 @@ fun AiAssistantScreen(
             )
         }
 
-        // 顶部渐隐固定顶栏（与全站二级页面 FixedPageTopBar 视觉一致）
+        // 顶部渐隐固定顶栏（固定贴齐状态栏下方，键盘弹出时绝不被顶出屏幕）
         AiAssistantTopBar(
             settings = vm.settings,
             hasConversation = vm.messages.isNotEmpty(),
@@ -293,6 +333,7 @@ fun AiAssistantScreen(
                 onBack()
             },
             onNewChat = {
+                voiceNoticeTip = ""
                 if (voiceController.isListening) voiceController.stopListening()
                 vm.startNewChat()
             },
@@ -303,8 +344,8 @@ fun AiAssistantScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 86.dp, start = 16.dp, end = 16.dp)
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .padding(bottom = 80.dp, start = 16.dp, end = 16.dp)
         )
     }
 
@@ -1310,11 +1351,15 @@ private fun ErrorMessageBubble(
 private fun AiComposerDock(
     inputText: String,
     onInputChange: (String) -> Unit,
+    inputFocusRequester: FocusRequester,
     isResponding: Boolean,
     isDecodingImage: Boolean,
     pendingBitmap: Bitmap?,
     hasCrop: Boolean,
     voiceController: VoiceInputController,
+    voiceNoticeTip: String,
+    onDismissVoiceTip: () -> Unit,
+    onTriggerVoice: () -> Unit,
     onPickImage: () -> Unit,
     onOpenCrop: () -> Unit,
     onClearImage: () -> Unit,
@@ -1328,7 +1373,7 @@ private fun AiComposerDock(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1375,8 +1420,50 @@ private fun AiComposerDock(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { voiceController.toggleListening() }) {
+                        TextButton(onClick = onTriggerVoice) {
                             Text("完成", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            // 语音降级/提示条（始终贴齐输入栏上方，绝不被键盘遮挡）
+            AnimatedVisibility(
+                visible = !voiceController.isListening && voiceNoticeTip.isNotBlank(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    shape = AppShapes.Card,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = voiceNoticeTip,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismissVoiceTip,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭提示",
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
                 }
@@ -1469,6 +1556,8 @@ private fun AiComposerDock(
             }
 
             // 主输入胶囊（图 + 文 + 语音 + 发送/停止）
+            // 整条胶囊登记为 registerInputField()：点击输入框、麦克风、选图或发送按钮时，
+            // 全局 clearFocusOnTapOutside 不会在按下瞬间收起键盘导致按钮下移失灵。
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = dockSurface,
@@ -1476,6 +1565,7 @@ private fun AiComposerDock(
                 shadowElevation = if (isDark) 4.dp else 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .registerInputField()
                     .border(1.dp, borderColor, RoundedCornerShape(26.dp))
             ) {
                 Row(
@@ -1525,13 +1615,15 @@ private fun AiComposerDock(
                             maxLines = 4,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = { onSend() }),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(inputFocusRequester)
                         )
                     }
 
                     IconButton(
                         enabled = !isResponding,
-                        onClick = { voiceController.toggleListening() },
+                        onClick = onTriggerVoice,
                         colors = IconButtonDefaults.iconButtonColors(
                             containerColor = if (voiceController.isListening) {
                                 MaterialTheme.colorScheme.primaryContainer
@@ -1652,7 +1744,9 @@ private fun AiSettingsBottomSheet(
                 placeholder = { Text("sk-...") },
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .registerInputField()
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
