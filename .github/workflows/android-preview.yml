@@ -69,16 +69,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Older command line tools do not understand the minor API SDK packages.
-          # Accept SDK licenses in the disposable CI runner (same prerequisite as the emulator action).
+          # Hosted runner images may have no sdkmanager at all. Bootstrap the
+          # official 24.0 release (build 17093898), not a mutable "latest" URL.
+          export ANDROID_HOME="$RUNNER_TEMP/bth-android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          temp="$(mktemp -d "$RUNNER_TEMP/bth-cmdline-XXXXXX")"
+          trap 'rm -rf "$temp"' EXIT
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 600 \
+            'https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip' \
+            --output "$temp/cmdline-tools.zip"
+          # Google's repository2-3.xml provides this release's size and SHA-1.
+          test "$(stat -c %s "$temp/cmdline-tools.zip")" -eq 172115615
+          echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $temp/cmdline-tools.zip" | sha1sum -c -
+          unzip -q "$temp/cmdline-tools.zip" -d "$temp"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          mv "$temp/cmdline-tools" "$ANDROID_HOME/cmdline-tools/24.0"
+          # android-emulator-runner expects cmdline-tools/latest.
+          ln -s 24.0 "$ANDROID_HOME/cmdline-tools/latest"
+          sdk="$ANDROID_HOME/cmdline-tools/24.0/bin/sdkmanager"
+          test -x "$sdk"
+          "$sdk" --sdk_root="$ANDROID_HOME" --version
           # "yes" can receive SIGPIPE after sdkmanager finishes; check sdkmanager's own exit.
           set +o pipefail
-          yes | sdkmanager --licenses > /dev/null
+          yes | "$sdk" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
           set -o pipefail
-          sdkmanager --install 'cmdline-tools;24.0'
-          sdk="$ANDROID_HOME/cmdline-tools/24.0/bin/sdkmanager"
-          "$sdk" --install 'platforms;android-37.2' 'build-tools;37.0.0' 'platform-tools'
+          "$sdk" --sdk_root="$ANDROID_HOME" --install 'platforms;android-37.2' 'build-tools;37.0.0' 'platform-tools'
           test -s "$ANDROID_HOME/platforms/android-37.2/android.jar"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/cmdline-tools/24.0/bin" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
