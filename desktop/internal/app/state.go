@@ -246,24 +246,25 @@ type State struct {
 	Palette  *theme.CoursePalette
 
 	// 主题状态
-	ThemeMode        ThemeMode
-	SystemDark       bool
-	SystemAccent     ui.Color
-	ColorSource      theme.ColorSource
-	SeedColor        ui.Color
-	ColorVariant     tokens.Variant
-	ExtractedPalette []ui.Color
-	ThemePopoverOpen bool
-	ReduceMotion     bool
-	cachedTheme      *md3e.Theme
-	themeDark        bool
-	themeReduce      bool
-	themeSource      theme.ColorSource
-	themeSeed        ui.Color
-	themeVariant     tokens.Variant
-	hasSyncedWin     bool
-	syncedSource     mygo.ThemeSource
-	syncedBg         ui.Color
+	ThemeMode             ThemeMode
+	SystemDark            bool
+	SystemAccent          ui.Color
+	ColorSource           theme.ColorSource
+	SeedColor             ui.Color
+	ColorVariant          tokens.Variant
+	ExtractedPalette      []ui.Color
+	ThemePopoverOpen      bool
+	ReduceMotion          bool
+	cachedTheme           *md3e.Theme
+	themeDark             bool
+	themeReduce           bool
+	themeSource           theme.ColorSource
+	themeSeed             ui.Color
+	themeVariant          tokens.Variant
+	themeInterfacePalette bool
+	hasSyncedWin          bool
+	syncedSource          mygo.ThemeSource
+	syncedBg              ui.Color
 
 	// 外壳导航与抽屉
 	Router           *ui.Router
@@ -640,20 +641,27 @@ func (s *State) CurrentTheme() *md3e.Theme {
 			seed = ui.Hex(a.Seed())
 		}
 	}
+	// A manually chosen interface palette overrides (but never overwrites) the
+	// saved Monet/system/landscape source. Clearing it restores that exact source.
+	p, interfacePalette := theme.InterfacePaletteByID(a.InterfacePalette)
+	if interfacePalette {
+		source, seed, variant = theme.ColorSourceMonet, p.Seed, p.Variant
+	}
 	if s.cachedTheme != nil &&
 		s.themeDark == dark && s.themeFont == a.Font && s.themeRadius == a.Radius &&
 		s.themeReduce == s.ReduceMotion &&
 		s.themeSource == source &&
 		s.themeSeed == seed &&
-		s.themeVariant == variant {
+		s.themeVariant == variant && s.themeInterfacePalette == interfacePalette {
 		return s.cachedTheme
 	}
 	s.cachedTheme = theme.BuildThemeWithConfig(theme.ThemeConfig{
-		Dark:         dark,
-		ReduceMotion: s.ReduceMotion,
-		Source:       source,
-		Seed:         seed,
-		Variant:      variant,
+		Dark:             dark,
+		ReduceMotion:     s.ReduceMotion,
+		Source:           source,
+		Seed:             seed,
+		Variant:          variant,
+		InterfacePalette: interfacePalette,
 	})
 	s.themeFont, s.themeRadius = a.Font, a.Radius
 	s.cachedTheme.TextScale = float32(a.Font)
@@ -663,6 +671,7 @@ func (s *State) CurrentTheme() *md3e.Theme {
 	s.themeSource = source
 	s.themeSeed = seed
 	s.themeVariant = variant
+	s.themeInterfacePalette = interfacePalette
 	return s.cachedTheme
 }
 
@@ -1311,6 +1320,9 @@ func (s *State) SubmitLogin() {
 			s.Login.SyncingAfter = true
 			s.Login.StatusText = "登录成功，正在全量同步课表与成绩…"
 			s.ReloadSnapshot()
+			if s.NavID == "login" && s.Snapshot.Account() == res.StudentNumber {
+				s.prepareGuideAfterVerifiedLogin()
+			}
 			s.Browser.SyncAcademicSession()
 		})
 		syncCtx, syncCancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -1353,13 +1365,14 @@ func (s *State) TriggerSync() {
 	}
 	s.Syncing = true
 	s.SyncError = ""
+	account := s.Snapshot.Account()
 	if s.Config.UsingATrust() && s.Campus.BaseURL() != campus.ATrustBaseURL {
 		_ = s.Campus.SetBaseURL(campus.ATrustBaseURL)
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		res, err := s.Campus.Sync(ctx, campus.SyncOptions{Account: s.Snapshot.Account()})
+		res, err := s.Campus.Sync(ctx, campus.SyncOptions{Account: account})
 		s.Dispatch(func() {
 			s.Syncing = false
 			s.ReloadSnapshot()
@@ -1391,10 +1404,14 @@ func (s *State) TriggerSync() {
 			if len(res.Failures) > 0 {
 				s.LastSyncNote = "同步完成，部分失败：" + strings.Join(res.Failures, "；")
 				s.Toast(s.LastSyncNote)
+				if s.Snapshot.HasData() {
+					s.resumeGuideAfterSuccessfulSync(account)
+				}
 				return
 			}
 			s.LastSyncNote = "已更新至最新教务数据"
 			s.Toast("教务数据同步成功")
+			s.resumeGuideAfterSuccessfulSync(account)
 		})
 	}()
 }

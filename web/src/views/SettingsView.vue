@@ -1,7 +1,19 @@
 <template>
-  <div class="space-y-6 max-w-4xl">
+  <div ref="settingsRoot" class="space-y-6 max-w-4xl">
+    <nav aria-label="设置分区" class="flex flex-wrap gap-2">
+      <UiButton
+        v-for="item in sectionLinks"
+        :key="item.key"
+        size="sm"
+        variant="outline"
+        :aria-controls="`bth-settings-${item.key}`"
+        @click="focusSection(item.key)"
+      >{{ item.label }}</UiButton>
+    </nav>
+
+
     <!-- Academic Affairs Online Connection Status -->
-    <UiCard title="教务在线连接状态">
+    <UiCard id="bth-settings-connection" role="region" aria-label="教务连接" tabindex="-1" class="scroll-mt-3" title="教务在线连接状态">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
         <div class="flex items-center gap-3">
           <span
@@ -22,11 +34,11 @@
     <AcademicBaseCard />
 
     <!-- Theme Settings Card -->
-    <UiCard title="外观与个性化设置">
+    <UiCard id="bth-settings-appearance" role="region" aria-label="外观与主题" tabindex="-1" class="scroll-mt-3" title="外观与个性化设置">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div class="text-[15px] font-semibold text-[var(--md-sys-color-on-surface)]">深色模式 / 浅色模式</div>
-          <div class="text-[13px] text-[var(--app-color-on-surface-muted)] mt-1">Material 3 Expressive 设计系统 · 品牌靛蓝 HCT 派生配色（与 Android 端一致，自动适配浅色与深色界面）</div>
+          <div class="text-[13px] text-[var(--app-color-on-surface-muted)] mt-1">亮暗模式与主题配色可独立设置；默认理工靛蓝与 Android 端一致。</div>
         </div>
         <UiTabs
           :items="[
@@ -38,10 +50,16 @@
           @update:modelValue="setTheme($event)"
         />
       </div>
+      <div class="mt-5 pt-4 border-t border-[var(--app-color-outline-hairline)]">
+        <ThemePalettePicker />
+      </div>
     </UiCard>
 
+    <!-- Keep consent, API key controls and local saving in the existing form. -->
+    <AiSettingsCard id="bth-settings-ai" role="region" aria-label="AI 与 API" tabindex="-1" class="scroll-mt-3" />
+
     <!-- System Architecture & Probe Summary Card -->
-    <UiCard title="关于 BetterHRBUST">
+    <UiCard id="bth-settings-about" role="region" aria-label="关于与许可" tabindex="-1" class="scroll-mt-3" title="关于 BetterHRBUST">
       <div class="text-[13px] text-[var(--md-sys-color-on-surface-variant)] space-y-3.5 leading-relaxed">
         <p>
           <strong class="text-[var(--md-sys-color-on-surface)]">BetterHRBUST</strong> 是针对哈尔滨理工大学教务在线（清华教育在线 / 优慕课 URP 架构）的现代化套壳客户端。
@@ -142,8 +160,6 @@
       </template>
     </UiModal>
 
-    <!-- AI 对话（配置与 Key 保存在浏览器本地存储） -->
-    <AiSettingsCard />
   </div>
 </template>
 
@@ -156,6 +172,7 @@ import UiTabs from '@/components/ui/UiTabs.vue';
 import Icon from '@/components/icons/Icon.vue';
 import AcademicBaseCard from '@/components/settings/AcademicBaseCard.vue';
 import AiSettingsCard from '@/components/settings/AiSettingsCard.vue';
+import ThemePalettePicker from '@/components/settings/ThemePalettePicker.vue';
 import ContributorsSection from '@/components/settings/ContributorsSection.vue';
 import { OPEN_SOURCE_LIBRARIES, PROJECT_LICENSE } from '@/data/licenses.js';
 import { useTheme } from '@/composables/useTheme.js';
@@ -163,6 +180,21 @@ import { useSession } from '@/composables/useSession.js';
 
 const { themeMode, setTheme } = useTheme();
 const { isLoggedIn, openLoginModal } = useSession();
+
+// Scope the jump to this instance; don't change the URL/hash of a userscript host.
+const settingsRoot = ref(null);
+const sectionLinks = [
+  { key: 'connection', label: '教务连接' },
+  { key: 'appearance', label: '外观与主题' },
+  { key: 'ai', label: 'AI 与 API' },
+  { key: 'about', label: '关于与许可' }
+];
+function focusSection(key) {
+  const target = settingsRoot.value?.querySelector(`#bth-settings-${key}`);
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start', behavior: 'instant' });
+}
 
 const licenseModalOpen = ref(false);
 const noticesModalOpen = ref(false);

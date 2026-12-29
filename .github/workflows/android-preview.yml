@@ -1,0 +1,164 @@
+name: Android debug / native screenshots
+
+# PRs compile the isolated debug APK and run JVM tests.
+# Rendering is opt-in: manual dispatch or a dedicated CI preview branch.
+# Neither ordinary PR updates nor pushes to main open an emulator.
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'shared/school-calendar.json'
+      - '.github/workflows/android-preview.yml'
+  push:
+    # Allows testing this workflow before it exists on the fork's default branch.
+    # Deliberate preview branches only; no push trigger on main or normal PR branches.
+    branches: ['ci/android-native-preview-*']
+  workflow_dispatch:
+    inputs:
+      render_screenshots:
+        description: '在 Android 模拟器中渲染页面并采集真实 PNG'
+        type: boolean
+        default: true
+      check_first_run_guide:
+        description: '附加首登/功能导览真页面测试（在 loopback 模拟教务环境）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-debug:
+    # Avoid accidental private-repository compute charges. Standard public Linux runner only.
+    if: github.event.repository.private == false && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # An explicitly empty value prevents the fallback to ../.env in app/build.gradle.kts.
+      BETTERHRBUST_OAUTH_PRIVATE_KEY: ''
+    steps:
+      - name: Checkout BetterHRBUST
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GlesCompose is published to Maven Local by the existing Android build instructions.
+      # Match com.glassous:gles-ui:1.0.9; checkout the commit behind the upstream v1.0.9 tag.
+      - name: Checkout GlesCompose v1.0.9
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Glassous/GlesCompose
+          ref: 41d67b3ee55a5b31dbe144738ea37989fd29f46d
+          path: .ci-deps/GlesCompose
+          persist-credentials: false
+
+      - name: Validate both Gradle wrappers
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Set up Java 21
+        uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK 37.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Older command line tools do not understand the minor API SDK packages.
+          # Accept SDK licenses in the disposable CI runner (same prerequisite as the emulator action).
+          # "yes" can receive SIGPIPE after sdkmanager finishes; check sdkmanager's own exit.
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          set -o pipefail
+          sdkmanager --install 'cmdline-tools;24.0'
+          sdk="$ANDROID_HOME/cmdline-tools/24.0/bin/sdkmanager"
+          "$sdk" --install 'platforms;android-37.2' 'build-tools;37.0.0' 'platform-tools'
+          test -s "$ANDROID_HOME/platforms/android-37.2/android.jar"
+          echo "$ANDROID_HOME/cmdline-tools/24.0/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Publish pinned GlesCompose
+        working-directory: .ci-deps/GlesCompose
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash gradlew --no-daemon :gles-ui:publishReleasePublicationToMavenLocal
+          test -s "$HOME/.m2/repository/com/glassous/gles-ui/1.0.9/gles-ui-1.0.9.aar"
+
+      - name: Verify screenshot artifact checker
+        run: python3 android/ci/test_verify_native_png.py
+
+      - name: Build isolated Debug and instrumented test APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BETTERHRBUST_OAUTH_PRIVATE_KEY=''
+          cd android
+          bash gradlew --no-daemon -PlocalWidgetPreview=true \
+            :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          cd ..
+          bash android/ci/stage-apks.sh "$RUNNER_TEMP/bth-native-render"
+
+      - name: Upload Debug preview APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-debug-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/bth-native-render/apks/*.apk
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Enable hardware accelerated emulator on GitHub-hosted Linux
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.render_screenshots)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          df -h
+
+      - name: Run actual Android UI in fresh offline AOSP emulator
+        id: render
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.render_screenshots)
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          BTH_NATIVE_OUT: ${{ runner.temp }}/bth-native-render
+          BTH_CHECK_GUIDE: ${{ inputs.check_first_run_guide }}
+        with:
+          api-level: 36
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          heap-size: 512M
+          disable-linux-hw-accel: false
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash android/ci/render-native.sh
+
+      - name: Upload verified native screenshots
+        if: steps.render.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-native-screenshots-${{ github.sha }}
+          path: ${{ runner.temp }}/bth-native-render/verified/
+          if-no-files-found: error
+          retention-days: 3
+
+      # If a page or assertion fails, preserve partial device output as diagnostics,
+      # NOT as a successful screenshot set.
+      - name: Upload native rendering diagnostics
+        if: always() && steps.render.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-native-render-FAILED-${{ github.sha }}
+          path: ${{ runner.temp }}/bth-native-render/diagnostics/
+          if-no-files-found: warn
+          retention-days: 1
