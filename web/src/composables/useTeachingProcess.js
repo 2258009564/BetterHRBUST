@@ -4,7 +4,7 @@
  * 数据是构建期内置的静态快照（shared/teaching-process.json），离线可用、不落网。
  * 模块级单例，与 useSession / useAcademicData 的用法保持一致。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import raw from '../../../shared/teaching-process.json';
 import { useSession } from '@/composables/useSession.js';
 import { storageGetItem, storageRemoveItem, storageSetItem } from '@/services/storage.js';
@@ -14,6 +14,7 @@ import {
   decodePattern,
   groupByPattern,
   snapshotAt,
+  termProgressOn,
   weekIndexOn
 } from '@/utils/teachingProcess.js';
 import { cellParts } from '@/utils/teachingProcessSymbols.js';
@@ -35,14 +36,18 @@ const semesters = data.semesters.toSorted(
   (left, right) => Number(right.academicYear.slice(0, 4)) - Number(left.academicYear.slice(0, 4)) || right.term - left.term
 );
 
-const currentSemesterId =
-  semesters.find(semester => weekIndexOn(semester.weeks) !== null)?.id || semesters[0]?.id || '';
+function localDay(date = new Date()) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+const day = ref(localDay());
+const activeSemesterId = computed(() => semesters.find(s => weekIndexOn(s.weeks, new Date(day.value)) !== null)?.id);
+const currentSemesterId = computed(() => activeSemesterId.value || semesters[0]?.id || '');
 
 const sourceUpdatedAt = data.sourceUpdatedAt || '';
 const updatedAt = data.updatedAt || '';
-const ageDays = sourceUpdatedAt
-  ? Math.floor((Date.now() - new Date(`${sourceUpdatedAt}T00:00:00`).getTime()) / 86400000)
-  : 0;
+const ageDays = computed(() => sourceUpdatedAt
+  ? Math.floor((day.value - new Date(`${sourceUpdatedAt}T00:00:00`).getTime()) / 86400000)
+  : 0);
 
 const segmentCache = new Map();
 
@@ -66,7 +71,7 @@ function readStoredClass(key) {
   return null;
 }
 
-const semesterId = ref(currentSemesterId);
+const semesterId = ref(currentSemesterId.value);
 const campusName = ref('');
 const query = ref('');
 const view = ref('pattern');
@@ -86,9 +91,11 @@ const classes = computed(() =>
 );
 const patternCount = computed(() => new Set(classes.value.map(item => item.patternIndex)).size);
 const weekCount = computed(() => semester.value?.weeks.length || 0);
-const currentWeek = computed(() => weekIndexOn(semester.value?.weeks));
-const isCurrentSemester = computed(() => semesterId.value === currentSemesterId);
-const latestWeek = computed(() => semester.value?.weeks[semester.value.weeks.length - 1] || null);
+const progress = computed(() => termProgressOn(semester.value?.weeks, new Date(day.value)));
+const currentWeek = computed(() => progress.value.week);
+const isDefaultSemester = computed(() => semesterId.value === currentSemesterId.value);
+const isCurrentSemester = computed(() => !!activeSemesterId.value && semesterId.value === activeSemesterId.value);
+const latestCoveredDate = semesters.flatMap(item => item.weeks.map(w => w.sun)).filter(Boolean).sort().at(-1);
 
 /** 我的班级在本学期的记录；跨学期按名字重新定位，找不到时返回 null */
 const myClassEntry = computed(() => resolveClassChoice(campuses.value, myClass.value));
@@ -167,14 +174,14 @@ function confirmGuess() {
 }
 
 function goToCurrentSemester() {
-  setSemester(currentSemesterId);
+  setSemester(currentSemesterId.value);
 }
 
 /** 指定班级在某一周的阶段 */
 function stagesOfEntry(entry, week) {
   if (!entry || !week) return [];
   const cells = decodePattern(data.patterns[entry.patternIndex]);
-  return cellParts(cells[week - 1]);
+  return week <= cells.length ? cellParts(cells[week - 1]) : [];
 }
 
 /** 某一周的阶段：优先我的班级，否则用本校区该周最主要的安排 */
@@ -187,21 +194,29 @@ function stagesOfWeek(week) {
 }
 
 const calendarBehind = computed(() => {
-  const official = semesterOn();
-  const latest = latestWeek.value;
-  if (!official || !latest) return false;
-  return official.startDate > latest.mon;
+  const official = semesterOn(new Date(day.value));
+  return Boolean(official && latestCoveredDate && official.startDate > latestCoveredDate);
 });
 
 const freshness = computed(() => ({
   sourceUpdatedAt,
   updatedAt,
-  ageDays,
-  stale: ageDays > STALE_DAYS,
+  ageDays: ageDays.value,
+  stale: ageDays.value > STALE_DAYS,
   warnings: data.warnings || []
 }));
 
 export function useTeachingProcess() {
+  let timer;
+  function refreshDay() {
+    const now = new Date();
+    day.value = localDay(now);
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    clearTimeout(timer);
+    timer = setTimeout(refreshDay, Math.max(1, next.getTime() - now.getTime()));
+  }
+  onMounted(() => { refreshDay(); document.addEventListener('visibilitychange', refreshDay); });
+  onUnmounted(() => { clearTimeout(timer); document.removeEventListener('visibilitychange', refreshDay); });
   return {
     source: data.source,
     patterns: data.patterns,
@@ -217,10 +232,13 @@ export function useTeachingProcess() {
     groups,
     patternCount,
     weekCount,
+    progress,
     currentWeek,
+    activeSemesterId,
     currentSemesterId,
     isCurrentSemester,
     ownerKey,
+    isDefaultSemester,
     myClass,
     myClassEntry,
     mineInCampus,
