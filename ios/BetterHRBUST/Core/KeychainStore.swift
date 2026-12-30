@@ -90,9 +90,16 @@ enum CacheStore {
     }
 
     static func clearAcademic() {
-        let names = ["timetable.json", "scores.json", "exams.json", "profile.json", "courses.json", "curriculum.json", "notices.json", "overrides.json"]
+        let names = ["timetable.json", "scores.json", "exams.json", "exam-history.json", "profile.json", "courses.json", "curriculum.json", "notices.json", "overrides.json"]
         for name in names {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
     }
+    static func clearGradeForecastSources() {
+        let candidates = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for url in candidates where url.lastPathComponent.hasPrefix("grade-forecast-source-") && url.pathExtension == "json" {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
 }

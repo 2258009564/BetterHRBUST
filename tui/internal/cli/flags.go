@@ -404,6 +404,7 @@ func PrintHelp(out *Printer, mode EntryMode) {
 	out.Line("  timetable                 课程表（默认当前教学周）")
 	out.Line("  schedule-changes          教务课表变更（--mark-read / --undo-read）")
 	out.Line("  scores                    成绩与 GPA（必修课口径，与图形界面一致）")
+	out.Line("  forecast                  只读成绩试算（forecast --help）")
 	out.Line("  exams                     考试日程（默认近期安排）")
 	out.Line("  plan                      培养方案与学分进度")
 	out.Line("  notices                   教学公告")

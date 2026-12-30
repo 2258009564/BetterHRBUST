@@ -40,9 +40,16 @@ struct PersonalInfo: Codable, Equatable {
     var phone: String = ""
     var address: String = ""
     var postalCode: String = ""
-    var status: String = "在籍"
+    var status: String = ""
     var photoUrl: String = ""
     var changes: [StatusChange] = []
+    // Older snapshots can contain the hard-coded status, without this marker.
+    var statusKnown: Bool? = nil
+
+    var verifiedStatus: String? {
+        let value = status.trimmingCharacters(in: .whitespacesAndNewlines)
+        return statusKnown == true && !value.isEmpty ? value : nil
+    }
 }
 
 struct StatusChange: Codable, Equatable, Identifiable {
@@ -270,6 +277,17 @@ struct ExamItem: Codable, Equatable, Identifiable {
     var countdownDays: Int = 0
     var isUpcoming: Bool = true
     var isFinished: Bool = false
+}
+
+/// Complete history and its verification state are saved together in one atomic file.
+struct ExamHistoryCache: Codable {
+    var owner: String
+    var records: [ExamItem]
+    var complete: Bool
+
+    func belongs(to account: String) -> Bool {
+        !account.isEmpty && owner == account
+    }
 }
 
 struct PlanCourseDetail: Codable, Equatable, Identifiable {

@@ -1,5 +1,7 @@
 package model
 
+import "strings"
+
 // 本文件是缓存结构的 Go 版本，字段与前端缓存逐字对应（camelCase）。
 // 结构体只用于承载数据与序列化输出，业务计算一律在 internal/academic。
 
@@ -186,12 +188,16 @@ type Plan struct {
 
 // CurrentCourse 是本学期修读的课程名录条目。
 type CurrentCourse struct {
-	CourseID   string  `json:"courseId"`
-	CourseSeq  string  `json:"courseSeq"`
-	CourseName string  `json:"courseName"`
-	Teacher    string  `json:"teacher"`
-	Credit     float64 `json:"credit"`
-	Hours      float64 `json:"hours"`
+	CourseID    string  `json:"courseId"`
+	CourseSeq   string  `json:"courseSeq"`
+	CourseName  string  `json:"courseName"`
+	Teacher     string  `json:"teacher"`
+	Credit      float64 `json:"credit"`
+	Hours       float64 `json:"hours"`
+	CreditKnown bool    `json:"-"` // Numeric and finite credit was actually present in the source.
+	Property    string  `json:"property"`
+	ExamWay     string  `json:"examWay"`
+	ExamType    string  `json:"examType"`
 }
 
 // ProfileChange 是一条学籍异动记录。
@@ -214,6 +220,7 @@ type Profile struct {
 	ClassName     string          `json:"className"`
 	StudentType   string          `json:"studentType"`
 	Status        string          `json:"status"`
+	StatusKnown   bool            `json:"statusKnown"`
 	IDCard        string          `json:"idCard"`
 	Email         string          `json:"email"`
 	Phone         string          `json:"phone"`
@@ -221,6 +228,14 @@ type Profile struct {
 	PostalCode    string          `json:"postalCode"`
 	PhotoURL      string          `json:"photoUrl"`
 	Changes       []ProfileChange `json:"changes"`
+}
+
+// VerifiedStatus excludes the fixed value stored by older clients.
+func (p Profile) VerifiedStatus() string {
+	if !p.StatusKnown {
+		return ""
+	}
+	return strings.TrimSpace(p.Status)
 }
 
 // SyncMeta 是上次同步的元信息。

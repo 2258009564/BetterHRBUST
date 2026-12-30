@@ -14,6 +14,7 @@ import { ref, reactive, computed } from 'vue';
 import { academicApi } from '@/services/academic/api.js';
 import { OFFICIAL_ACADEMIC_BASE, isATrustBase, ACADEMIC_BASE_KEY, subscribeAcademicBase } from '@/services/academic/base.js';
 import { useSession } from '@/composables/useSession.js';
+import { profileStatusFields } from '@/utils/profileStatus.js';
 import { registerDataCacheCleaner, clearRegisteredDataCaches } from '@/composables/dataCacheBridge.js';
 import { verifiedOfficialScope, schoolDateKey, officialJournalRevision, advanceOfficialJournal, diffOfficialRows, usableJournal, localScheduleNotes } from '@/utils/officialScheduleChanges.js';
 import { registerCourseColors } from '@/utils/courseColors.js';
@@ -270,6 +271,7 @@ const hasCachedData = computed(() => {
 
 /** 今天是否尚未做过全量同步 */
 const needsDailySync = computed(() => syncMeta.lastSyncDate !== todayKey());
+const examHistoryIncomplete = computed(() => String(syncMeta.lastError || '').split('；').some(item => item.startsWith('考试：')));
 
 /** 上次同步时间的人类可读文本 */
 const lastSyncText = computed(() => {
@@ -365,7 +367,7 @@ async function syncAll({ markManual = false } = {}) {
     currentSemester.termId = termId;
     const sid = studentId.value;
     applyResults.push(() => {
-      Object.assign(userProfile, profile, { internalId: sid });
+      Object.assign(userProfile, profile, profileStatusFields(profile), { internalId: sid });
       writeJson('better_hrbust_cached_profile', { ...userProfile });
     });
     if (!yearId || !termId) {
@@ -693,6 +695,7 @@ export function useAcademicData() {
     hasCachedData,
     needsDailySync,
     lastSyncText,
+    examHistoryIncomplete,
     syncing,
     syncError,
 

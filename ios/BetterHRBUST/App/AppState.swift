@@ -64,7 +64,13 @@ final class AppState: ObservableObject {
     private var timetableEpoch = 0
     private var timetableSyncEpoch: Int?
     @Published var scores: [ScoreItem] = []
+    @Published private(set) var gradeForecastSource: GradeForecastSource?
+    @Published private(set) var gradeForecastIdentity: GradeForecastIdentity?
+    private var gradeForecastGeneration = 0
     @Published var exams: [ExamItem] = []
+    @Published private(set) var examHistoryComplete = false
+    private var examHistoryOwner = ""
+    private var examHistoryGeneration = 0
     @Published var curriculum = CurriculumPlanResult()
     @Published var notices: [NoticeItem] = []
     var overrides: TimetableOverridesPayload {
@@ -113,7 +119,7 @@ final class AppState: ObservableObject {
     var upcomingExams: [ExamItem] { exams.filter { !$0.isFinished } }
     var finishedExams: [ExamItem] { exams.filter(\.isFinished) }
     var semesterTotalWeeks: Int {
-        SchoolCalendar.currentSemester()?.teachingWeeks ?? 19
+        SchoolCalendar.currentSemester()?.teachingWeeks ?? 20
     }
     var aiKeyConfigured: Bool {
         !aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -231,7 +237,7 @@ final class AppState: ObservableObject {
         defaultBuildingId = PreferenceStore.string("classroom_default_building")
         defaultBuildingName = PreferenceStore.string("classroom_default_building_name")
         selectedProcessClass = PreferenceStore.string("teaching_process_class").ifEmpty("软件24（1-8）")
-        currentWeek = max(1, PreferenceStore.int("current_week", default: SchoolCalendar.weekOn() ?? 17))
+        currentWeek = SchoolCalendar.resolvedCurrentWeek(cached: PreferenceStore.int("current_week", default: 1))
         selectedWeek = currentWeek
         aiApiKey = KeychainStore.get("ai_api_key") ?? ""
         if let savedSettings = CacheStore.load(AISettings.self, name: "ai_settings.json") {
@@ -318,10 +324,16 @@ final class AppState: ObservableObject {
 
     func applyConnectionMode(_ mode: ConnectionMode) {
         timetableEpoch += 1
+        let priorForecastRealm = gradeForecastIdentity?.realm
+            ?? CacheStore.load(GradeForecastIdentity.self, name: GradeForecastIdentity.activeFile)?.realm
+            ?? gradeForecastRealm
         connectionMode = mode
         reloadScopedOverrides()
         http.setBaseUrl(resolvedBaseUrl())
         persistPreferences()
+        gradeForecastGeneration += 1
+        if priorForecastRealm == gradeForecastRealm { loadGradeForecastSource(owner: username) }
+        else { invalidateGradeForecastIdentity() }
     }
 
     func applyCustomBaseUrl() -> String? {
@@ -329,6 +341,9 @@ final class AppState: ObservableObject {
             return "请输入合法的 http(s) 教务地址"
         }
         timetableEpoch += 1
+        let priorForecastRealm = gradeForecastIdentity?.realm
+            ?? CacheStore.load(GradeForecastIdentity.self, name: GradeForecastIdentity.activeFile)?.realm
+            ?? gradeForecastRealm
         customBaseUrl = normalized
         if AcademicHttpClient.isOfficialBase(normalized) { connectionMode = .direct }
         else if AcademicHttpClient.isATrustBase(normalized) { connectionMode = .atrust }
@@ -336,14 +351,94 @@ final class AppState: ObservableObject {
         reloadScopedOverrides()
         http.setBaseUrl(normalized)
         persistPreferences()
+        gradeForecastGeneration += 1
+        if priorForecastRealm == gradeForecastRealm { loadGradeForecastSource(owner: username) }
+        else { invalidateGradeForecastIdentity() }
         return nil
+    }
+
+    // Direct and aTrust are the same verified school realm; custom endpoints remain separate.
+    var gradeForecastRealm: String {
+        connectionMode == .custom ? "custom:" + resolvedBaseUrl() : "official"
+    }
+
+    // The active source is restored only from a previously verified internal student identity.
+    private func invalidateGradeForecastIdentity() {
+        gradeForecastIdentity = nil
+        gradeForecastSource = nil
+        CacheStore.save(Optional<GradeForecastIdentity>.none, name: GradeForecastIdentity.activeFile)
+    }
+
+    private func loadGradeForecastSource(owner: String) {
+        guard isLoggedIn,
+              GradeForecastSource.account(profile.studentNumber) == GradeForecastSource.account(owner),
+              let identity = CacheStore.load(GradeForecastIdentity.self, name: GradeForecastIdentity.activeFile),
+              identity.matches(owner: owner, realm: gradeForecastRealm, studentID: studentId) else {
+            gradeForecastIdentity = nil
+            gradeForecastSource = nil
+            return
+        }
+        gradeForecastIdentity = identity
+        gradeForecastSource = CacheStore.load(GradeForecastSource.self, name: identity.fileName)
+            .flatMap { $0.belongs(to: identity) ? $0 : nil }
+    }
+
+    /// Called only after the authenticated current-course page returns its internal student ID.
+    private func confirmGradeForecastIdentity(owner: String, realm: String, studentID: String, generation: Int) -> GradeForecastIdentity? {
+        guard isLoggedIn, gradeForecastGeneration == generation, gradeForecastRealm == realm,
+              GradeForecastSource.account(profile.studentNumber) == owner,
+              let identity = GradeForecastIdentity(owner: owner, realm: realm, studentID: studentID),
+              identity.matches(owner: username, realm: gradeForecastRealm, studentID: studentId) else { return nil }
+        if gradeForecastIdentity != identity {
+            gradeForecastIdentity = identity
+            gradeForecastSource = CacheStore.load(GradeForecastSource.self, name: identity.fileName)
+                .flatMap { $0.belongs(to: identity) ? $0 : nil }
+        }
+        CacheStore.save(identity, name: GradeForecastIdentity.activeFile)
+        return identity
+    }
+
+    private func updateGradeForecastSource(identity: GradeForecastIdentity, generation: Int, courses: [CurrentCourseItem]? = nil,
+                                           year: String = "", term: String = "", scores: [ScoreItem]? = nil) {
+        guard isLoggedIn, gradeForecastGeneration == generation, gradeForecastIdentity == identity,
+              identity.matches(owner: username, realm: gradeForecastRealm, studentID: studentId),
+              GradeForecastSource.account(profile.studentNumber) == identity.owner else { return }
+        let previous = gradeForecastSource.flatMap { $0.belongs(to: identity) ? $0 : nil }
+            ?? CacheStore.load(GradeForecastSource.self, name: identity.fileName).flatMap { $0.belongs(to: identity) ? $0 : nil }
+        var source = previous ?? GradeForecastSource(identity: identity)
+        if let courses { source.updateCourses(courses, year: year, term: term) }
+        if let scores { source.updateScores(scores) }
+        gradeForecastSource = source
+        CacheStore.save(source, name: identity.fileName)
+    }
+
+    func clearGradeForecastSource() {
+        gradeForecastGeneration += 1
+        invalidateGradeForecastIdentity()
+        CacheStore.clearGradeForecastSources()
     }
 
     func restoreCache() {
         timetable = CacheStore.load(TimetableResult.self, name: "timetable.json") ?? timetable
         scores = CacheStore.load([ScoreItem].self, name: "scores.json") ?? scores
-        exams = CacheStore.load([ExamItem].self, name: "exams.json") ?? exams
         profile = CacheStore.load(PersonalInfo.self, name: "profile.json") ?? profile
+        let account = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        exams = []
+        examHistoryOwner = ""
+        examHistoryComplete = false
+        if let history = CacheStore.load(ExamHistoryCache.self, name: "exam-history.json") {
+            if history.belongs(to: account) {
+                exams = history.records
+                examHistoryComplete = history.complete
+                examHistoryOwner = account
+            }
+        } else if !account.isEmpty && profile.studentNumber == account,
+                  let legacy = CacheStore.load([ExamItem].self, name: "exams.json") {
+            // The older format cannot establish that every page was fetched.
+            exams = legacy
+            examHistoryComplete = false
+            examHistoryOwner = account
+        }
         courses = CacheStore.load([CurrentCourseItem].self, name: "courses.json") ?? courses
         curriculum = CacheStore.load(CurriculumPlanResult.self, name: "curriculum.json") ?? curriculum
         notices = CacheStore.load([NoticeItem].self, name: "notices.json") ?? notices
@@ -376,10 +471,20 @@ final class AppState: ObservableObject {
         }
     }
 
+    func clearExamHistory() {
+        examHistoryGeneration += 1
+        exams = []
+        examHistoryOwner = ""
+        examHistoryComplete = false
+        loadGradeForecastSource(owner: username)
+    }
+
     func persistCache() {
         CacheStore.save(timetable, name: "timetable.json")
         CacheStore.save(scores, name: "scores.json")
-        CacheStore.save(exams, name: "exams.json")
+        if !examHistoryOwner.isEmpty && examHistoryOwner == username.trimmingCharacters(in: .whitespacesAndNewlines) {
+            CacheStore.save(ExamHistoryCache(owner: examHistoryOwner, records: exams, complete: examHistoryComplete), name: "exam-history.json")
+        }
         CacheStore.save(profile, name: "profile.json")
         CacheStore.save(courses, name: "courses.json")
         CacheStore.save(curriculum, name: "curriculum.json")
@@ -416,6 +521,8 @@ final class AppState: ObservableObject {
         reloadScopedOverrides()
         scores = MockData.scores
         exams = MockData.exams
+        examHistoryOwner = username
+        examHistoryComplete = true
         curriculum = MockData.curriculum
         notices = MockData.notices
         classroomOptions = MockData.classroomOptions
@@ -433,7 +540,9 @@ final class AppState: ObservableObject {
             "学生证与缓考": MockData.portalFiles.filter { $0.column == "学生证与缓考" }
         ]
         portalUpdatedAt = Date()
-        currentWeek = SchoolCalendar.weekOn() ?? 17
+        gradeForecastGeneration += 1
+        invalidateGradeForecastIdentity()
+        currentWeek = SchoolCalendar.resolvedCurrentWeek(cached: 17)
         selectedWeek = currentWeek
         selectedDay = TimetableLogic.todayDayOfWeek()
         lastSyncAt = Date()
@@ -500,7 +609,13 @@ final class AppState: ObservableObject {
             let contextHtml = try await http.get("student/currcourse/currcourse.jsdo", preferred: CharsetDecoder.gbk)
             guard requestEpoch == timetableEpoch else { return "登录已取消，请重新操作" }
             let context = AcademicParsers.parseStudentContext(contextHtml)
-            self.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            examHistoryGeneration += 1
+            if examHistoryOwner != trimmedNumber {
+                exams = []
+                examHistoryOwner = trimmedNumber
+                examHistoryComplete = false
+            }
+            self.username = trimmedNumber
             self.studentId = context.studentId.isEmpty ? username : context.studentId
             self.year = context.year
             self.term = context.term
@@ -524,6 +639,15 @@ final class AppState: ObservableObject {
             }
             loadAISessions()
             persistPreferences()
+            gradeForecastGeneration += 1
+            invalidateGradeForecastIdentity()
+            if !AcademicParsers.isLoginPage(contextHtml),
+               let identity = confirmGradeForecastIdentity(owner: trimmedNumber, realm: gradeForecastRealm,
+                                                            studentID: context.studentId, generation: gradeForecastGeneration),
+               context.verifiedTerm == true, !context.courses.isEmpty {
+                updateGradeForecastSource(identity: identity, generation: gradeForecastGeneration,
+                                          courses: context.courses, year: context.year, term: context.term)
+            }
             await syncAll(manual: false)
             guard requestEpoch == timetableEpoch else { return "登录已取消，请重新操作" }
             showGuide = !PreferenceStore.bool("guide_done")
@@ -535,6 +659,7 @@ final class AppState: ObservableObject {
 
     func logout() async {
         timetableEpoch += 1
+        examHistoryGeneration += 1
         let wasDemo = isDemoMode
         isLoggedIn = false
         reloadScopedOverrides()
@@ -548,6 +673,8 @@ final class AppState: ObservableObject {
         pendingOpenAI = false
         secondaryStack.removeAll()
         tabPaths.removeAll()
+        gradeForecastGeneration += 1
+        invalidateGradeForecastIdentity()
         PreferenceStore.set(false, key: "logged_in")
         #if DEBUG
         PreferenceStore.set(false, key: "demo_mode")
@@ -572,6 +699,8 @@ final class AppState: ObservableObject {
         #if DEBUG
         if isDemoMode {
             exams = MockData.exams
+            examHistoryOwner = username
+            examHistoryComplete = true
             lastSyncAt = Date()
             if manual { showSyncBanner("同步完成（演示数据）", isError: false) }
             persistCache()
@@ -584,19 +713,25 @@ final class AppState: ObservableObject {
             if manual { showSyncBanner(msg, isError: true) }
             return
         }
+        gradeForecastGeneration += 1
+        let forecastOwner = GradeForecastSource.account(username)
+        let forecastGeneration = gradeForecastGeneration
+        let forecastRealm = gradeForecastRealm
+        var forecastIdentity: GradeForecastIdentity?
         do {
             // 1. 先核验教务会话与档案，会话失效或 VPN 过期时立即给出准确提示
+            let syncingAccount = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let examGeneration = examHistoryGeneration
             let profileHtml = try await http.get("showPersonalInfo.do", preferred: .utf8)
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
             let parsedProfile = AcademicParsers.parsePersonalInfo(profileHtml)
-            guard parsedProfile.studentNumber == username, !username.isEmpty else {
+            guard requestEpoch == timetableEpoch, examGeneration == examHistoryGeneration, isLoggedIn else { return }
+            guard !syncingAccount.isEmpty && parsedProfile.studentNumber.trimmingCharacters(in: .whitespacesAndNewlines) == syncingAccount else {
                 observeTimetableTerm(nil, clearUnverified: false)
-                throw AcademicError.message("无法确认当前教务账号，请重新登录")
+                throw AcademicError.sessionExpired
             }
-            if !parsedProfile.studentNumber.isEmpty {
-                profile = parsedProfile
-                realName = parsedProfile.realName
-            }
+            profile = parsedProfile
+            realName = parsedProfile.realName
 
             // 2. 获取学生上下文（currcourse 不可用时回退学籍页与成绩页，避免拖垮课表同步）
             var warnings: [String] = []
@@ -611,7 +746,22 @@ final class AppState: ObservableObject {
                 if !context.studentId.isEmpty { studentId = context.studentId }
                 if !context.year.isEmpty { year = context.year }
                 if !context.term.isEmpty { term = context.term }
-                if !context.courses.isEmpty { courses = context.courses }
+                if !forecastOwner.isEmpty && GradeForecastSource.account(parsedProfile.studentNumber) == forecastOwner {
+                    if context.studentId.isEmpty {
+                        // A successful page without an internal ID cannot corroborate an earlier session identity.
+                        if gradeForecastGeneration == forecastGeneration { invalidateGradeForecastIdentity() }
+                    } else {
+                        forecastIdentity = confirmGradeForecastIdentity(owner: forecastOwner, realm: forecastRealm,
+                                                                        studentID: context.studentId, generation: forecastGeneration)
+                    }
+                }
+                if !context.courses.isEmpty {
+                    courses = context.courses
+                    if context.verifiedTerm == true, let identity = forecastIdentity {
+                        updateGradeForecastSource(identity: identity, generation: forecastGeneration,
+                                                  courses: context.courses, year: context.year, term: context.term)
+                    }
+                }
             }
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
             observeTimetableTerm(observedTerm, clearUnverified: false)
@@ -629,7 +779,12 @@ final class AppState: ObservableObject {
                 let scoresHtml = try await http.get(scoresUrl, preferred: .utf8)
                 guard requestEpoch == timetableEpoch, isLoggedIn else { return }
                 let scoreResult = AcademicParsers.parseScores(scoresHtml)
-                if !scoreResult.scores.isEmpty { scores = scoreResult.scores }
+                if !scoreResult.scores.isEmpty {
+                    scores = scoreResult.scores
+                    if let identity = forecastIdentity {
+                        updateGradeForecastSource(identity: identity, generation: forecastGeneration, scores: scoreResult.scores)
+                    }
+                }
                 if year.isEmpty, let y = scoresHtml.firstMatch(#"<select[^>]*name=["']year["'][\s\S]*?<option[^>]*selected[^>]*value=["'](\d+)["']"#) {
                     year = y
                 }
@@ -679,15 +834,34 @@ final class AppState: ObservableObject {
                 warnings.append("课表")
             }
 
+            guard examGeneration == examHistoryGeneration, requestEpoch == timetableEpoch, isLoggedIn else { return }
             do {
-                let examHtml = try await http.get("manager/examstu/studentQueryAllExam.do?pagingNumberPerVLID=100", preferred: .utf8)
-                guard requestEpoch == timetableEpoch, isLoggedIn else { return }
-                exams = AcademicParsers.parseExams(examHtml)
+                if examHistoryOwner != syncingAccount {
+                    exams = []
+                    examHistoryOwner = syncingAccount
+                    examHistoryComplete = false
+                }
+                let fetched = try await AcademicParsers.fetchCompleteExamHistory { page in
+                    guard self.examHistoryGeneration == examGeneration, self.timetableEpoch == requestEpoch, self.isLoggedIn else { throw CancellationError() }
+                    return try await self.http.get(
+                        "manager/examstu/studentQueryAllExam.do?pagingNumberPerVLID=100&pagingPageVLID=\(page)",
+                        preferred: .utf8
+                    )
+                }
+                guard examGeneration == examHistoryGeneration, requestEpoch == timetableEpoch, isLoggedIn else { return }
+                exams = fetched
+                examHistoryComplete = true
+            } catch is CancellationError {
+                return
             } catch let e as AcademicError {
+                guard examGeneration == examHistoryGeneration, requestEpoch == timetableEpoch, isLoggedIn else { return }
+                examHistoryComplete = false
                 if case .sessionExpired = e { throw e }
                 if case .vpnExpired = e { throw e }
                 warnings.append("考试")
             } catch {
+                guard examGeneration == examHistoryGeneration, requestEpoch == timetableEpoch, isLoggedIn else { return }
+                examHistoryComplete = false
                 warnings.append("考试")
             }
 
@@ -696,7 +870,7 @@ final class AppState: ObservableObject {
                 guard requestEpoch == timetableEpoch, isLoggedIn else { return }
                 let calendar = AcademicParsers.parseCalendarInfo(noticeHtml)
                 notices = calendar.notices
-                if let week = calendar.currentWeek, week > 0 { currentWeek = week }
+                currentWeek = SchoolCalendar.resolvedCurrentWeek(cached: calendar.currentWeek ?? currentWeek)
             } catch let e as AcademicError {
                 if case .sessionExpired = e { throw e }
                 if case .vpnExpired = e { throw e }
@@ -724,7 +898,7 @@ final class AppState: ObservableObject {
                 }
             }
 
-            guard requestEpoch == timetableEpoch, isLoggedIn else { return }
+            guard requestEpoch == timetableEpoch, examGeneration == examHistoryGeneration, isLoggedIn else { return }
             if warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope,
                !advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
                 warnings.append("课表变更")
