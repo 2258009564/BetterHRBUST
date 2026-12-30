@@ -130,6 +130,7 @@ type TimetableUIState struct {
 	DetailOpen            bool
 	SelectedCell          *model.TimetableCell
 	DetailActiveWeek      bool
+	OfficialChangesOpen   bool
 }
 
 // AcademicUIState 持有学业中心（成绩单 & 等级考试）的筛选状态。

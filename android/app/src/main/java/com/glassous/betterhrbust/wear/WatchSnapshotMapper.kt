@@ -42,7 +42,10 @@ object WatchSnapshotMapper {
             tomorrowUnknown = snapshot.tomorrowUnknown,
             upcomingExams = snapshot.upcomingExams.toWatchExams(),
             holidayState = holidayState,
-            message = snapshot.message
+            message = snapshot.message,
+            scheduleChangeCount = snapshot.scheduleChangeCount,
+            scheduleChangesUnread = snapshot.scheduleChangesUnread,
+            scheduleChangePreview = snapshot.scheduleChangePreview
         )
     }
 

@@ -226,6 +226,7 @@ class AcademicSyncManager(
             var vpnExpiredDuringRun = false
             var vpnErrorMessage: String? = null
             var sessionVerifiedAlive = false
+            var officialPairToken = ""
 
             fun record(item: Item, result: Resource<*>) {
                 synchronized(_report) {
@@ -318,7 +319,12 @@ class AcademicSyncManager(
                                                 Resource.Error("未取得当前学年学期")
                                             } else {
                                                 prefs.updateSemester(context.year, context.term, expected = snapshot)
-                                                academicRepo.getTimetable(studentId, context.year, context.term, forceRefresh = true).last()
+                                                academicRepo.getTimetable(studentId, context.year, context.term, forceRefresh = true,
+                                                    verifyOfficialPair = items == null).last().also { result ->
+                                                    if (result is Resource.Success && !result.isOfflineCache) {
+                                                        officialPairToken = result.data.officialPairToken
+                                                    }
+                                                }
                                             }
                                         }
                                         Item.COURSES -> academicRepo.getCurrentCourses(studentId, forceRefresh = true).last()
@@ -359,6 +365,10 @@ class AcademicSyncManager(
                         authRepo.markSessionExpired(false)
                     }
                     prefs.setLastFullSyncDate(todayKey(), expected = snapshot)
+                    if (items == null && sessionVerifiedAlive && officialPairToken.isNotBlank()) {
+                        academicRepo.recordOfficialScheduleChanges(snapshot.username, snapshot.studentId,
+                            snapshot.lastLoginAt, officialPairToken)
+                    }
                     val message = "数据已全部同步"
                     _lastSyncMessage.value = message
                     SyncOutcome(success = true, expired = false, message = message)

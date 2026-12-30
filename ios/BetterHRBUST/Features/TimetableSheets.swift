@@ -638,3 +638,79 @@ struct RescheduleCourseSheet: View {
         dismiss()
     }
 }
+
+
+struct OfficialScheduleChangesSheet: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var updateError = ""
+
+    var body: some View {
+        let changes = app.officialScheduleChanges
+        let journal = app.visibleOfficialScheduleJournal
+        NavigationStack {
+            List {
+                if changes.isEmpty {
+                    Text("本学期暂无教务课表变化。").foregroundStyle(.secondary)
+                } else {
+                    Section {
+                        ForEach(changes.indices, id: \.self) { index in
+                            let change = changes[index]
+                            if let row = change.after ?? change.before {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(alignment: .top) {
+                                        Text(row.courseName).font(.headline)
+                                        Spacer(minLength: 6)
+                                        StatusPill(text: change.label, color: change.label == "移出课表" ? .red : AppTheme.brand)
+                                    }
+                                    if !row.teacher.isEmpty || !row.courseSeq.isEmpty {
+                                        Text([row.teacher, row.courseSeq.isEmpty ? "" : "课序 " + row.courseSeq].filter { !$0.isEmpty }.joined(separator: " · "))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if let before = change.before { arrangement("原安排", before.description) }
+                                    if let after = change.after { arrangement("新安排", after.description) }
+                                    ForEach(change.notes ?? [], id: \.self) { note in
+                                        Label("本地安排：\(note)", systemImage: "calendar.badge.exclamationmark")
+                                            .font(.footnote)
+                                            .foregroundStyle(.orange)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .padding(.vertical, 5)
+                            }
+                        }
+                    } header: {
+                        Text("本学期已排大节课 · \(changes.count) 项")
+                    } footer: {
+                        Text("本地课程调整仍保留在课表中。查看和确认变化不会修改个人安排。")
+                    }
+                }
+                if !updateError.isEmpty {
+                    Section { Text(updateError).font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+            .navigationTitle("教务课表变更")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if let journal, !changes.isEmpty {
+                        Button(journal.read ? "撤销已读" : "标为已读") {
+                            if !app.setOfficialScheduleRead(scope: journal.scope, revision: journal.revision, read: !journal.read) {
+                                updateError = app.lastError
+                            } else { updateError = "" }
+                        }
+                    }
+                }
+            }
+        }
+        .adaptiveSheetSizing(.form)
+    }
+
+    private func arrangement(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(value).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

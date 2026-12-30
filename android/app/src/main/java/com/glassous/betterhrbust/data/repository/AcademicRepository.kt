@@ -5,6 +5,8 @@ import com.glassous.betterhrbust.core.database.*
 import com.glassous.betterhrbust.core.util.LegacyTimetableScope
 import com.glassous.betterhrbust.core.util.LegacyTimetableItem
 import com.glassous.betterhrbust.core.util.TimetableLegacyRecovery
+import com.glassous.betterhrbust.core.util.OfficialScheduleDiff
+import com.glassous.betterhrbust.core.util.officialScheduleKey
 import java.time.LocalDate
 import java.time.ZoneId
 import com.glassous.betterhrbust.core.datastore.UserPreferencesManager
@@ -12,8 +14,10 @@ import com.glassous.betterhrbust.core.model.*
 import com.glassous.betterhrbust.core.network.AcademicHttpClient
 import com.glassous.betterhrbust.core.network.CharsetDecoderHelper
 import com.glassous.betterhrbust.core.network.SessionExpiredException
+import com.glassous.betterhrbust.core.network.VpnExpiredException
 import com.glassous.betterhrbust.core.parser.AcademicParsers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -174,7 +178,8 @@ class AcademicRepository(
         year: String,
         term: String,
         forceRefresh: Boolean = false,
-        cacheOnly: Boolean = false
+        cacheOnly: Boolean = false,
+        verifyOfficialPair: Boolean = false
     ): Flow<Resource<TimetableResult>> = flow {
         val session = prefs.preferencesFlow.firstOrNull()
         if (session?.studentId != studentId) throw AccountSwitchedException("请求账号已失效")
@@ -182,12 +187,18 @@ class AcademicRepository(
 
         // 1. Check local cache (must match requested academic semester)
         val expectedSemesterId = com.glassous.betterhrbust.core.util.SchoolCalendar.normalizeSemesterId(year, term)
+        suspend fun requireCurrentTimetableScope() {
+            requireCurrentSession(session)
+            val current = prefs.preferencesFlow.firstOrNull()
+            if (current?.currentSemesterId != expectedSemesterId ||
+                current?.academicBaseUrl != session.academicBaseUrl) throw AccountSwitchedException()
+        }
         val localEntity = database.timetableDao().getTimetable(studentId).firstOrNull()
         val validLocalEntity = localEntity?.takeIf { expectedSemesterId != null && it.semesterId == expectedSemesterId }
         if (validLocalEntity != null && !forceRefresh) {
             try {
                 val cached = decodeCachedTimetable(validLocalEntity.json)
-                requireCurrentSession(session)
+                requireCurrentTimetableScope()
                 emit(Resource.Success(cached, isOfflineCache = true))
                 // 离线只读模式：命中缓存后不再联网
                 if (cacheOnly) return@flow
@@ -214,13 +225,29 @@ class AcademicRepository(
             }
             val parsed = AcademicParsers.parseTimetable(html)
             if (!parsed.completeGrid) throw java.io.IOException("教务课表返回不完整，已保留本地课表")
+            var baseCells: List<TimetableCell>? = null
+            var pairError: Exception? = null
+            if (verifyOfficialPair) {
+                try {
+                    val baseHtml = client.get(url.replace("sectionType=COMBINE", "sectionType=BASE"), preferredCharset = CharsetDecoderHelper.GBK)
+                    AcademicParsers.parseUrupErrorMessage(baseHtml)?.let { throw java.io.IOException(it) }
+                    val base = AcademicParsers.parseTimetable(baseHtml, expectedRows = 12)
+                    if (!base.completeGrid || parsed.cells.isEmpty() != base.cells.isEmpty()) {
+                        throw java.io.IOException("大小节课表未完整对应，已保留上次变更记录")
+                    }
+                    baseCells = base.cells
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (expired: SessionExpiredException) { throw expired }
+                catch (expired: VpnExpiredException) { throw expired }
+                catch (e: Exception) { pairError = e }
+            }
 
             // 远端返回空（异常页 / 登录页被解析为空结果）时保留既有缓存，
             // 避免一次失败的刷新把已持久化的课表永久覆盖为空
-            if (parsed.cells.isEmpty() && parsed.unarranged.isEmpty() && validLocalEntity != null) {
+            if (baseCells == null && parsed.cells.isEmpty() && parsed.unarranged.isEmpty() && validLocalEntity != null) {
                 val cached = decodeCachedTimetable(validLocalEntity.json)
                 if (cached.cells.isNotEmpty() || cached.unarranged.isNotEmpty()) {
-                    requireCurrentSession(session)
+                    requireCurrentTimetableScope()
                     emit(Resource.Success(cached, isOfflineCache = true))
                     return@flow
                 }
@@ -228,18 +255,27 @@ class AcademicRepository(
 
             // 课表页不提供学分，落缓存前用本学期课程列表补齐（请求失败时保持原样）
             val courses = fetchCurrentCourses(session = session, studentId = studentId)
-            val enriched = if (courses.isEmpty()) parsed
-            else parsed.copy(cells = AcademicParsers.enrichTimetableCredits(parsed.cells, courses))
+            val fresh = (if (courses.isEmpty()) parsed
+                else parsed.copy(cells = AcademicParsers.enrichTimetableCredits(parsed.cells, courses))).copy(
+                    officialPairToken = if (baseCells != null) java.util.UUID.randomUUID().toString() else "",
+                    verifiedBaseCells = baseCells
+                )
 
-            // Cache to database
-            val encoded = json.encodeToString(enriched)
-            requireCurrentSession(session)
-            database.timetableDao().insert(
-                TimetableEntity(studentId = studentId, json = encoded, semesterId = expectedSemesterId.orEmpty())
-            )
-
-            requireCurrentSession(session)
-            emit(Resource.Success(enriched, isOfflineCache = false))
+            // Keep a read/undo action that completed during network fetch. Read and merge in the same Room transaction.
+            val enriched = database.withTransaction {
+                requireCurrentTimetableScope()
+                val latest = database.timetableDao().getTimetableOnce(studentId)?.takeIf { it.semesterId == expectedSemesterId }
+                val previousJournal = latest?.let { runCatching { decodeCachedTimetable(it.json).officialJournal }.getOrNull() }
+                val next = fresh.copy(officialJournal = previousJournal)
+                requireCurrentTimetableScope()
+                database.timetableDao().insert(TimetableEntity(studentId = studentId,
+                    json = json.encodeToString(next), semesterId = expectedSemesterId.orEmpty()))
+                requireCurrentTimetableScope()
+                next
+            }
+            requireCurrentTimetableScope()
+            if (pairError == null) emit(Resource.Success(enriched, isOfflineCache = false))
+            else emit(Resource.Success(enriched, isOfflineCache = true, refreshError = pairError))
         } catch (switched: AccountSwitchedException) {
             throw switched
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -248,7 +284,7 @@ class AcademicRepository(
             if (validLocalEntity != null) {
                 try {
                     val cached = decodeCachedTimetable(validLocalEntity.json)
-                    requireCurrentSession(session)
+                    requireCurrentTimetableScope()
                     emit(Resource.Success(cached, isOfflineCache = true, refreshError = e))
                     return@flow
                 } catch (switched: AccountSwitchedException) {
@@ -1084,6 +1120,62 @@ class AcademicRepository(
             TimetableOverrideEntity(studentId = studentId, json = json.encodeToString(payload))
         )
     }
+
+    fun observeOfficialScheduleJournal(studentId: String, account: String): Flow<OfficialScheduleJournal?> {
+        if (studentId.isBlank() || account.isBlank()) return kotlinx.coroutines.flow.flowOf(null)
+        return database.timetableDao().getTimetable(studentId)
+            .combine(database.profileDao().getProfile(account)) { entity, profile ->
+                val verified = profile?.let {
+                    runCatching { json.decodeFromString<PersonalInfo>(it.json).studentNumber == account }.getOrDefault(false)
+                } == true
+                if (!verified) null
+                else entity?.let { runCatching { decodeCachedTimetable(it.json).officialJournal }.getOrNull() }
+            }
+    }
+
+    private suspend fun verifiedOfficialScope(): LegacyTimetableScope? {
+        val current = prefs.preferencesFlow.firstOrNull() ?: return null
+        val profile = getCachedProfileOnce(current.username) ?: return null
+        return LegacyTimetableScope.capture(current.username, profile.studentNumber, current.studentId, current.lastLoginAt,
+            current.year, current.term, current.connectionMode, current.lastFullSyncDate, LocalDate.now(ZoneId.of("Asia/Shanghai")))
+    }
+
+    /** Called after the full sync's endpoints all succeeded; a partial or obsolete pair cannot move the baseline. */
+    suspend fun recordOfficialScheduleChanges(account: String, studentId: String, loginAt: Long, pairToken: String): Boolean =
+        database.withTransaction {
+            if (pairToken.isBlank()) return@withTransaction false
+            val scope = verifiedOfficialScope() ?: return@withTransaction false
+            if (scope.account != account || scope.studentId != studentId || scope.loginAt != loginAt) return@withTransaction false
+            val entity = database.timetableDao().getTimetableOnce(studentId) ?: return@withTransaction false
+            if (entity.semesterId != scope.semesterId) return@withTransaction false
+            val table = decodeCachedTimetable(entity.json)
+            val baseCells = table.verifiedBaseCells
+            if (!table.completeGrid || table.officialPairToken != pairToken || baseCells == null ||
+                table.cells.isEmpty() != baseCells.isEmpty()) return@withTransaction false
+            val journal = OfficialScheduleDiff.advance(table.officialJournal, scope.officialScheduleKey, table.cells)
+                ?: return@withTransaction false
+            if (verifiedOfficialScope() != scope) return@withTransaction false
+            if (journal != table.officialJournal) {
+                database.timetableDao().insert(entity.copy(json = json.encodeToString(table.copy(officialJournal = journal))))
+                if (verifiedOfficialScope() != scope) throw AccountSwitchedException()
+            }
+            true
+        }
+
+    suspend fun setOfficialScheduleRead(expected: LegacyTimetableScope, revision: String, read: Boolean): Boolean =
+        database.withTransaction {
+            if (verifiedOfficialScope() != expected) return@withTransaction false
+            val entity = database.timetableDao().getTimetableOnce(expected.studentId) ?: return@withTransaction false
+            if (entity.semesterId != expected.semesterId) return@withTransaction false
+            val table = decodeCachedTimetable(entity.json)
+            val journal = OfficialScheduleDiff.visible(table.officialJournal, expected) ?: return@withTransaction false
+            if (OfficialScheduleDiff.revision(journal) != revision || verifiedOfficialScope() != expected) {
+                return@withTransaction false
+            }
+            database.timetableDao().insert(entity.copy(json = json.encodeToString(table.copy(officialJournal = journal.copy(read = read)))))
+            if (verifiedOfficialScope() != expected) throw AccountSwitchedException()
+            true
+        }
 
     /** Restore one unscoped record in the original owner's current, fully identified semester. */
     suspend fun adoptLegacyTimetableOverride(expected: LegacyTimetableScope, item: LegacyTimetableItem): Boolean =

@@ -45,6 +45,7 @@ func buildTimetableView(c *ui.Context, s *app.State) {
 	isHolidayEgg := hasTableData && (!hasWeek || adv.SemesterCoursesFinished) && !adv.HasUpcomingExams
 
 	pageContainer(c, &s.TimetableScroll, func() {
+		buildOfficialScheduleChanges(c, s)
 		if isHolidayEgg && !s.Timetable.ShowSemesterTimetable {
 			guideArea := theme.TonalSurfaceCard(c.Key("tt-holiday-egg-card"), func() {
 				ui.Column(c).FillWidth().AlignItems(ui.Center).Gap(14).Children(func() {

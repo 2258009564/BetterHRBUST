@@ -19,6 +19,7 @@ enum PreferenceStore {
     var year = "46"
     var term = "2"
     var baseRows = 12
+    var officialLocation: String?
     var holdNextBase = false
     var waiting: CheckedContinuation<Void, Never>?
     var calls: [String] = []
@@ -42,7 +43,9 @@ enum PreferenceStore {
             for row in 1...rows {
                 result += "<tr class='infolist_hr_common'><th>节次</th>"
                 for day in 1...7 {
-                    result += "<td id='\(day)-\(row)'>&nbsp;</td>"
+                    let content = row == 1 && day == 1 && officialLocation != nil
+                        ? "&lt;&lt;算法&gt;&gt;;2<br>\(officialLocation!)<br>教师甲<br>1-16周<br>讲课学时" : "&nbsp;"
+                    result += "<td id='\(day)-\(row)'>\(content)</td>"
                 }
                 result += "</tr>"
             }
@@ -75,6 +78,7 @@ struct FixtureGateway {
     var profile = PersonalInfo(), timetable = TimetableResult(), baseTimetable = TimetableResult()
     var activeTermScope: TimetableAcademicScope?
     var timetableArchive: TimetableOverrideArchive?
+    var officialScheduleJournal: OfficialScheduleJournal?
     var timetableEpoch = 0
     var timetableSyncEpoch: Int?
     var overrides: TimetableOverridesPayload { timetableArchive?.current(verifiedTimetableScope()) ?? TimetableOverridesPayload() }
@@ -92,6 +96,7 @@ struct FixtureGateway {
     var customBaseUrl = "https://fixture.invalid"
     func resolvedBaseUrl() -> String { customBaseUrl }
     func loadAISessions() {}
+    func loadJournalForTest(){restoreOfficialScheduleJournal()}
     func persistPreferences() {}
     func showSyncBanner(_ text:String,isError:Bool) {}
     // __METHODS__
@@ -157,6 +162,35 @@ struct FixtureGateway {
         app.http.releaseBase()
         await older.value
         check(app.timetableEditingScope?.account == "sample-b" && app.overrides.customCourses.isEmpty,"old async result ignored")
+        // A fresh isolated fixture verifies the *actual* sync integration, not a second imitation of the algorithm.
+        let changesRoot = root.appendingPathComponent("changes")
+        try FileManager.default.createDirectory(at: changesRoot, withIntermediateDirectories: true)
+        CacheStore.folder = changesRoot
+        let changes = FixtureAppState(now: date("2026-12-30"), calendar: calendar)
+        changes.restoreCache()
+        changes.loadJournalForTest()
+        changes.http.officialLocation = "A310"
+        let baseline = await changes.login(username: "sample-a", password: "fixture", captcha: "1234")
+        check(baseline == nil && changes.officialScheduleChanges.isEmpty && changes.visibleOfficialScheduleJournal?.read == true, "official first sync baseline")
+        changes.http.officialLocation = "B407"; changes.http.baseRows = 11
+        await changes.syncAll(manual: true)
+        check(changes.officialScheduleChanges.isEmpty, "partial official sync must not advance")
+        changes.http.baseRows = 12
+        await changes.syncAll(manual: true)
+        let journal = changes.visibleOfficialScheduleJournal!
+        check(changes.officialScheduleChanges.first?.before?.location == "A310" && changes.officialScheduleChanges.first?.after?.location == "B407", "actual original/new from verified grids")
+        check(changes.setOfficialScheduleRead(scope: journal.scope, revision: journal.revision, read: true), "actual acknowledgement")
+        check(changes.setOfficialScheduleRead(scope: journal.scope, revision: journal.revision, read: false), "actual undo")
+        let persisted = FixtureAppState(now: changes.fixtureNow, calendar: calendar)
+        persisted.restoreCache(); persisted.loadJournalForTest()
+        check(persisted.officialScheduleChanges.count == 1 && persisted.visibleOfficialScheduleJournal?.read == false, "cold start retains unread")
+        changes.http.officialLocation = "C408"
+        await changes.syncAll(manual: true)
+        check(!changes.setOfficialScheduleRead(scope: journal.scope, revision: journal.revision, read: true), "old screen cannot acknowledge unseen change")
+        check(changes.officialScheduleChanges.first?.before?.location == "A310", "unread history retained")
+        _ = await changes.login(username: "sample-b", password: "fixture", captcha: "1234")
+        check(changes.officialScheduleChanges.isEmpty && changes.visibleOfficialScheduleJournal?.read == true, "B first sync no A changes")
+        CacheStore.folder = root
         let corrupt = root.appendingPathComponent("timetable-overrides-v1.json")
         try Data("invalid JSON".utf8).write(to:corrupt)
         let failed = FixtureAppState(now:app.fixtureNow,calendar:calendar)

@@ -78,6 +78,13 @@ func runJSONCommand(out, errOut *Printer, opts Options, service *query.Service, 
 		data = service.Summary(opts.Query)
 	case "timetable":
 		data = service.Timetable(opts.Query)
+	case "schedule-changes":
+		value, err := readScheduleChanges(service, opts.ScheduleRead)
+		if err != nil {
+			printJSON(out, service.Failure(command, "SCHEDULE_CHANGE", err.Error()))
+			return store.ExitError
+		}
+		data = value
 	case "scores":
 		data = service.Scores(opts.Query)
 	case "exams":

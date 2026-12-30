@@ -7,7 +7,7 @@ SWIFTSOUP_PATH="$(cd "$SWIFTSOUP_PATH" && pwd)"
 export SWIFTSOUP_PATH
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
-mkdir -p "$temp/Sources/TimetableScopeParity" "$temp/Sources/TimetableScopeAppParity"
+mkdir -p "$temp/Sources/TimetableScopeParity" "$temp/Sources/TimetableScopeAppParity" "$temp/Sources/OfficialScheduleParity"
 cat > "$temp/Package.swift" <<'SWIFT'
 // swift-tools-version:5.9
 import PackageDescription
@@ -17,13 +17,15 @@ let package = Package(
     dependencies: [.package(name: "SwiftSoup", path: ProcessInfo.processInfo.environment["SWIFTSOUP_PATH"]!)],
     targets: [
         .executableTarget(name: "TimetableScopeParity", dependencies: [.product(name: "SwiftSoup", package: "SwiftSoup")]),
-        .executableTarget(name: "TimetableScopeAppParity", dependencies: [.product(name: "SwiftSoup", package: "SwiftSoup")])
+        .executableTarget(name: "TimetableScopeAppParity", dependencies: [.product(name: "SwiftSoup", package: "SwiftSoup")]),
+        .executableTarget(name: "OfficialScheduleParity", dependencies: [.product(name: "SwiftSoup", package: "SwiftSoup")])
     ]
 )
 SWIFT
-for f in AcademicParsers Models GpaCalculator TimetableLogic TimetableScope; do
+for f in AcademicParsers Models GpaCalculator TimetableLogic TimetableScope OfficialScheduleChanges; do
     cp "$root/ios/BetterHRBUST/Core/$f.swift" "$temp/Sources/TimetableScopeParity/$f.swift"
     cp "$root/ios/BetterHRBUST/Core/$f.swift" "$temp/Sources/TimetableScopeAppParity/$f.swift"
+    cp "$root/ios/BetterHRBUST/Core/$f.swift" "$temp/Sources/OfficialScheduleParity/$f.swift"
 done
 cp "$root/ios/scripts/TimetableScopeParity.swift" "$temp/Sources/TimetableScopeParity/TimetableScopeParity.swift"
 swift run --package-path "$temp" --jobs 2 TimetableScopeParity \
@@ -33,3 +35,5 @@ python3 "$root/ios/scripts/extract-timetable-scope.py" \
     "$root/ios/BetterHRBUST/App/AppState.swift" "$root/ios/BetterHRBUST/Core/KeychainStore.swift" \
     "$root/ios/scripts/TimetableScopeAppFixture.swift" "$temp/Sources/TimetableScopeAppParity/TimetableScopeAppParity.swift"
 swift run --package-path "$temp" --jobs 2 TimetableScopeAppParity "$temp/cache" "$root/shared/school-calendar.json"
+cp "$root/ios/scripts/OfficialScheduleParity.swift" "$temp/Sources/OfficialScheduleParity/OfficialScheduleParity.swift"
+swift run --package-path "$temp" --jobs 2 OfficialScheduleParity "$root/shared/testdata/official-schedule-changes.json"

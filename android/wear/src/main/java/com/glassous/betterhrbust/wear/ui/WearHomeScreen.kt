@@ -83,6 +83,26 @@ fun WearHomeScreen(
                     NextClassHeroCard(status = nextStatus)
                 }
 
+                if (snapshot != null && snapshot.scheduleChangeCount > 0) {
+                    item(key = "official_schedule_changes") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(18.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("教务课表变更 · ${snapshot.scheduleChangeCount} 项",
+                                fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary)
+                            if (snapshot.scheduleChangePreview.isNotBlank()) {
+                                Text(snapshot.scheduleChangePreview, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(if (snapshot.scheduleChangesUnread) "未读 · 手机查看原 / 新安排" else "已读 · 手机查看详情",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
                 if (snapshot != null && snapshot.today.isNotEmpty()) {
                     item(key = "today_header") {
                         ListHeader {

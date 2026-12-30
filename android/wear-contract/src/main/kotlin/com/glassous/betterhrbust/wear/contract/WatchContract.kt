@@ -28,7 +28,10 @@ data class WatchSnapshot(
     /** none | finished | winter | summer */
     val holidayState: String = HOLIDAY_NONE,
     val message: String = "",
-    val summary: WatchSummary? = null
+    val summary: WatchSummary? = null,
+    val scheduleChangeCount: Int = 0,
+    val scheduleChangesUnread: Boolean = false,
+    val scheduleChangePreview: String = ""
 ) {
     companion object {
         const val HOLIDAY_NONE = "none"

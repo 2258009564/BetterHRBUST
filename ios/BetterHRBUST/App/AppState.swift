@@ -60,6 +60,7 @@ final class AppState: ObservableObject {
     @Published private(set) var baseTimetable = TimetableResult()
     @Published private(set) var activeTermScope: TimetableAcademicScope?
     @Published private var timetableArchive: TimetableOverrideArchive?
+    @Published private var officialScheduleJournal: OfficialScheduleJournal?
     private var timetableEpoch = 0
     private var timetableSyncEpoch: Int?
     @Published var scores: [ScoreItem] = []
@@ -128,6 +129,7 @@ final class AppState: ObservableObject {
     init() {
         loadPreferences()
         restoreCache()
+        restoreOfficialScheduleJournal()
         loadAISessions()
         resources = BundleJSON.load("resources")
         teachingProcess = BundleJSON.load("teaching-process")
@@ -599,6 +601,7 @@ final class AppState: ObservableObject {
             // 2. 获取学生上下文（currcourse 不可用时回退学籍页与成绩页，避免拖垮课表同步）
             var warnings: [String] = []
             var observedTerm: TimetableAcademicScope?
+            var verifiedOfficialPair: TimetableAcademicScope?
             if let courseHtml = try? await http.get("student/currcourse/currcourse.jsdo", preferred: CharsetDecoder.gbk, sessionSensitive: false),
                !AcademicParsers.isLoginPage(courseHtml) {
                 guard requestEpoch == timetableEpoch, isLoggedIn else { return }
@@ -657,6 +660,7 @@ final class AppState: ObservableObject {
                             combine.syncPairID = pair
                             base.verifiedScope = scope
                             base.syncPairID = pair
+                            verifiedOfficialPair = scope
                         }
                         timetable = combine
                         baseTimetable = base
@@ -721,6 +725,10 @@ final class AppState: ObservableObject {
             }
 
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
+            if warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope,
+               !advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
+                warnings.append("课表变更")
+            }
             sessionExpired = false
             showSessionBanner = false
             lastSyncAt = Date()
@@ -1121,6 +1129,47 @@ final class AppState: ObservableObject {
             return false
         }
         return persistTimetableArchive(next)
+    }
+
+    private func restoreOfficialScheduleJournal() {
+        officialScheduleJournal = CacheStore.load(OfficialScheduleJournal.self, name: "official-schedule-journal-v1.json")
+    }
+
+    var visibleOfficialScheduleJournal: OfficialScheduleJournal? {
+        guard let current = verifiedTimetableScope(), let journal = officialScheduleJournal,
+              journal.valid, journal.scope == current.archiveKey else { return nil }
+        return journal
+    }
+
+    var officialScheduleChanges: [OfficialScheduleChange] {
+        guard let journal = visibleOfficialScheduleJournal else { return [] }
+        return OfficialScheduleDiff.changes(journal, overrides: overrides)
+    }
+
+    private func persistOfficialScheduleJournal(_ next: OfficialScheduleJournal) -> Bool {
+        CacheStore.save(next, name: "official-schedule-journal-v1.json")
+        guard CacheStore.load(OfficialScheduleJournal.self, name: "official-schedule-journal-v1.json") == next else { return false }
+        officialScheduleJournal = next
+        return true
+    }
+
+    private func advanceOfficialScheduleJournal(scope: TimetableAcademicScope, cells: [TimetableCell]) -> Bool {
+        guard let next = OfficialScheduleDiff.advance(officialScheduleJournal, scope: scope.archiveKey, cells: cells) else { return true }
+        return next == officialScheduleJournal || persistOfficialScheduleJournal(next)
+    }
+
+    @discardableResult
+    func setOfficialScheduleRead(scope: String, revision: Data, read: Bool) -> Bool {
+        guard var current = visibleOfficialScheduleJournal, current.scope == scope, current.revision == revision else {
+            lastError = "课表变更已有更新，请重新查看后确认"
+            return false
+        }
+        current.read = read
+        guard persistOfficialScheduleJournal(current) else {
+            lastError = "课表变更状态未能保存，请检查设备存储空间"
+            return false
+        }
+        return true
     }
 
     func effectiveCells(week: Int) -> [TimetableCell] {
