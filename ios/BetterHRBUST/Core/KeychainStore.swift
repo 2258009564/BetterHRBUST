@@ -77,6 +77,16 @@ enum CacheStore {
         return try? JSONDecoder().decode(type, from: data)
     }
 
+    static func loadAcademicAccount(_ owner: AcademicCacheOwner) -> AcademicAccountCache? {
+        guard let cache = load(AcademicAccountCache.self, name: owner.fileName), cache.belongs(to: owner) else { return nil }
+        return cache
+    }
+
+    static func saveAcademicAccount(_ cache: AcademicAccountCache) throws {
+        guard cache.belongs(to: cache.owner) else { throw CocoaError(.fileWriteUnknown) }
+        try JSONEncoder().encode(cache).write(to: folder.appendingPathComponent(cache.owner.fileName), options: .atomic)
+    }
+
     // A corrupt or unreadable archive must never be treated as an empty new archive.
     static func loadTimetableArchive() throws -> TimetableOverrideArchive? {
         let url = folder.appendingPathComponent("timetable-overrides-v1.json")
@@ -89,11 +99,17 @@ enum CacheStore {
         try JSONEncoder().encode(archive).write(to: url, options: .atomic)
     }
 
-    static func clearAcademic() {
-        let names = ["timetable.json", "scores.json", "exams.json", "exam-history.json", "profile.json", "courses.json", "curriculum.json", "notices.json", "overrides.json"]
+    @discardableResult
+    static func clearAcademic() -> Bool {
+        let names = ["timetable.json", "timetable-base-v1.json", "scores.json", "exams.json", "exam-history.json", "academic-account-v1.json", "academic-demo-v1.json", "profile.json", "courses.json", "curriculum.json", "notices.json", "overrides.json", "official-schedule-journal-v1.json"]
+        var success = true
         for name in names {
-            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            let url = folder.appendingPathComponent(name)
+            do { try FileManager.default.removeItem(at: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+            catch { success = false }
         }
+        return success
     }
     static func clearGradeForecastSources() {
         let candidates = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []

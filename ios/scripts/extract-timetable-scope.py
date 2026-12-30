@@ -8,14 +8,15 @@ store = Path(sys.argv[2]).read_text()
 template = Path(sys.argv[3]).read_text()
 parts = []
 for start, end in (
-    ("    func restoreCache()", "    func persistCache()"),
-    ("    func persistCache()", "    #if DEBUG\n    func enterDemo"),
+    ("    func applyConnectionMode(", ("    private func clearAcademicProjection()" if "    private func clearAcademicProjection()" in app else "    func restoreCache()")),
+    (("    private func clearAcademicProjection()" if "    private func clearAcademicProjection()" in app else "    func restoreCache()"), "    #if DEBUG\n    func enterDemo"),
     ("    func login(username:", "    private func showSyncBanner"),
+    ("    func loadEvaluations()", "    #if DEBUG\n    func submitDemoEvaluations"),
     ("    private var timetableRealm:", "    func effectiveCells(week:"),
 ):
     a = app.index(start)
     b = app.index(end, a)
-    part = app[a:b].replace("now: Date()", "now: fixtureNow").replace("SchoolCalendar.load()", "fixtureCalendar")
+    part = app[a:b].replace("now: Date()", "now: fixtureNow").replace("SchoolCalendar.load()", "fixtureCalendar").replace("TimetableAcademicScope.campusDate(Date())", "TimetableAcademicScope.campusDate(fixtureNow)")
     parts.append(part)
 
 a = store.index("enum CacheStore {")

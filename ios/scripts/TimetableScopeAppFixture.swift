@@ -2,6 +2,11 @@ import Foundation
 
 // No real network, keychain, user defaults, SwiftUI, or user data are accessed.
 enum CharsetDecoder { static let gbk = String.Encoding.utf8 }
+enum AcademicHttpClient {
+    static func normalizeBaseUrlOrNull(_ value: String) -> String? { value.hasPrefix("https://") ? value : nil }
+    static func isOfficialBase(_ value: String) -> Bool { value == "https://official.invalid" }
+    static func isATrustBase(_ value: String) -> Bool { value == "https://atrust.invalid" }
+}
 enum KeychainStore {
     static func set(_ value: String, account: String) {}
     static func delete(_ account: String) {}
@@ -19,9 +24,17 @@ enum PreferenceStore {
     var year = "46"
     var term = "2"
     var baseRows = 12
+    var completeExamHistory = false
     var officialLocation: String?
     var holdNextBase = false
     var waiting: CheckedContinuation<Void, Never>?
+    var holdNextScores = false
+    var waitingScore: CheckedContinuation<Void, Never>?
+    var holdNextEvaluation = false
+    var waitingEvaluation: CheckedContinuation<Void, Never>?
+    func releaseEvaluation() { waitingEvaluation?.resume(); waitingEvaluation = nil }
+    func setBaseUrl(_ url: String) {}
+    func releaseScores() { waitingScore?.resume(); waitingScore = nil }
     var calls: [String] = []
     func login(username: String, password: String, captcha: String) async throws -> String {
         account = username
@@ -35,6 +48,21 @@ enum PreferenceStore {
         }
         if path.contains("currcourse") {
             return "<eduaffair:CTRT studentid='\(sid)' year='\(year)'><select name='year'><option value='\(year)' selected>年</option></select><select name='term'><option value='\(term)' selected>学期</option></select>"
+        }
+        if path.contains("studentOwnScore.do") && holdNextScores {
+            holdNextScores = false
+            let owner = account
+            await withCheckedContinuation { waitingScore = $0 }
+            return "<table class='datalist'><tr><th>学年</th><th>学期</th><th>课程号</th><th>课程名</th><th>总评</th><th>学分</th><th>选课属性</th></tr><tr><td>2026</td><td>2</td><td>Late</td><td>\(owner) late grade</td><td>99</td><td>3</td><td>必修</td></tr></table>"
+        }
+        if path.contains("eva/index/resultlist") && holdNextEvaluation {
+            holdNextEvaluation = false
+            let owner = account
+            await withCheckedContinuation { waitingEvaluation = $0 }
+            return "<table><tr><td>\(owner) evaluation</td><td>甲</td><td>未评</td></tr></table>"
+        }
+        if path.contains("studentQueryAllExam.do") && completeExamHistory {
+            return "<title>考试安排</title><span class='Summary'>共0条 1/1页</span>"
         }
         if path.contains("showTimetable.do") {
             let base = path.hasSuffix("BASE")
@@ -81,6 +109,16 @@ struct FixtureGateway {
     var officialScheduleJournal: OfficialScheduleJournal?
     var timetableEpoch = 0
     var timetableSyncEpoch: Int?
+    var gradeForecastIdentity: GradeForecastIdentity?
+    var gradeForecastSource: GradeForecastSource?
+    var gradeForecastGeneration = 0
+    var academicCacheOwner: AcademicCacheOwner?
+    var academicCourseTerm: String?
+    var examHistoryGeneration = 0
+    var examHistoryOwner = ""
+    var examHistoryComplete = false
+    var evaluations: [EvaluationTask] = []
+
     var overrides: TimetableOverridesPayload { timetableArchive?.current(verifiedTimetableScope()) ?? TimetableOverridesPayload() }
     var notices:[NoticeItem] = [], courses:[CurrentCourseItem] = [], scores:[ScoreItem] = [], exams:[ExamItem] = []
     var curriculum = CurriculumPlanResult()
@@ -169,6 +207,7 @@ struct FixtureGateway {
         let changes = FixtureAppState(now: date("2026-12-30"), calendar: calendar)
         changes.restoreCache()
         changes.loadJournalForTest()
+        changes.http.completeExamHistory = true
         changes.http.officialLocation = "A310"
         let baseline = await changes.login(username: "sample-a", password: "fixture", captcha: "1234")
         check(baseline == nil && changes.officialScheduleChanges.isEmpty && changes.visibleOfficialScheduleJournal?.read == true, "official first sync baseline")
@@ -176,6 +215,13 @@ struct FixtureGateway {
         await changes.syncAll(manual: true)
         check(changes.officialScheduleChanges.isEmpty, "partial official sync must not advance")
         changes.http.baseRows = 12
+        let owner = AcademicCacheOwner.make(realm:"official",account:"sample-a",studentId:"101")!
+        let cacheFile = changesRoot.appendingPathComponent(owner.fileName)
+        try FileManager.default.removeItem(at: cacheFile)
+        try FileManager.default.createDirectory(at: cacheFile, withIntermediateDirectories:true)
+        await changes.syncAll(manual: true)
+        check(changes.officialScheduleChanges.isEmpty && changes.visibleOfficialScheduleJournal?.read == true, "failed atomic account write must not advance official journal")
+        try FileManager.default.removeItem(at: cacheFile)
         await changes.syncAll(manual: true)
         let journal = changes.visibleOfficialScheduleJournal!
         check(changes.officialScheduleChanges.first?.before?.location == "A310" && changes.officialScheduleChanges.first?.after?.location == "B407", "actual original/new from verified grids")
@@ -190,6 +236,9 @@ struct FixtureGateway {
         check(changes.officialScheduleChanges.first?.before?.location == "A310", "unread history retained")
         _ = await changes.login(username: "sample-b", password: "fixture", captcha: "1234")
         check(changes.officialScheduleChanges.isEmpty && changes.visibleOfficialScheduleJournal?.read == true, "B first sync no A changes")
+        changes.clearAcademicAccountCache()
+        check(changes.visibleOfficialScheduleJournal == nil && CacheStore.load(OfficialScheduleJournal.self,name:"official-schedule-journal-v1.json") == nil,
+              "clearing cached academic data removes schedule history")
         CacheStore.folder = root
         let corrupt = root.appendingPathComponent("timetable-overrides-v1.json")
         try Data("invalid JSON".utf8).write(to:corrupt)

@@ -22,7 +22,7 @@ let package = Package(
     ]
 )
 SWIFT
-for f in AcademicParsers Models GpaCalculator TimetableLogic TimetableScope OfficialScheduleChanges; do
+for f in AcademicParsers Models GpaCalculator TimetableLogic TimetableScope AcademicAccountCache OfficialScheduleChanges GradeForecast; do
     cp "$root/ios/BetterHRBUST/Core/$f.swift" "$temp/Sources/TimetableScopeParity/$f.swift"
     cp "$root/ios/BetterHRBUST/Core/$f.swift" "$temp/Sources/TimetableScopeAppParity/$f.swift"
     cp "$root/ios/BetterHRBUST/Core/$f.swift" "$temp/Sources/OfficialScheduleParity/$f.swift"
