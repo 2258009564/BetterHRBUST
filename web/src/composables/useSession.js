@@ -3,7 +3,7 @@ import { semesterOn, teachingWeekOn } from '@/utils/schoolCalendar.js';
 import { ref, reactive, computed } from 'vue';
 import { academicApi } from '@/services/academic/api.js';
 import { clearRegisteredDataCaches } from '@/composables/dataCacheBridge.js';
-import { storageGetItem, storageSetItem, storageRemoveItem } from '@/services/storage.js';
+import { storageGetItem, storageSetItem, storageRemoveItem, storageWriteBatchChecked } from '@/services/storage.js';
 import { saveCredential, clearCredential, readSavedCredential } from '@/services/savedCredential.js';
 import { aiReadiness, loadAiConfig, supportsVision } from '@/services/ai/config.js';
 import { MAX_CAPTCHA_ATTEMPTS, recognizeCaptchaFromDataUrl } from '@/services/ai/captchaSolver.js';
@@ -232,8 +232,9 @@ async function refreshPersonalProfile() {
   if (generation !== authGeneration || !isLoggedIn.value || !account || profile.studentNumber !== account) {
     throw new Error('教务返回的档案与当前账号不一致，请重新登录');
   }
-  Object.assign(userProfile, profile, profileStatusFields(profile), { internalId: studentId.value });
-  storageSetItem(SESSION_CACHE_KEY, JSON.stringify(userProfile));
+  const next = { ...userProfile, ...profile, ...profileStatusFields(profile), internalId: studentId.value };
+  storageWriteBatchChecked([[SESSION_CACHE_KEY, JSON.stringify(next)]]);
+  Object.assign(userProfile, next);
 }
 
 /**

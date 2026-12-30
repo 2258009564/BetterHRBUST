@@ -1,7 +1,11 @@
 import { profileStatusFields } from '../src/utils/profileStatus.js';
+import { storageWriteBatchChecked } from '../src/services/storage.js';
 import { semesterOn, teachingWeekOn } from '../src/utils/schoolCalendar.js';
 import { normalizeCancelledCourse, normalizeCustomCourse, normalizeTimetableReschedule } from '../src/utils/timetableOverrides.js';
-import { termScope, getOverlayScope, recordForScope, visibleOverrides, replaceScopedOverride, removeScopedOverride } from '../src/utils/termScopedOverrides.js';
+import { termScope, getOverlayScope, recordForScope, visibleOverrides, replaceScopedOverride, removeScopedOverride, legacyOverrideOwner, pendingLegacyOverrides, adoptOneLegacyOverride } from '../src/utils/termScopedOverrides.js';
+import { verifiedOfficialScope, schoolDateKey, officialJournalRevision, advanceOfficialJournal, diffOfficialRows, usableJournal, localScheduleNotes } from '../src/utils/officialScheduleChanges.js';
+import { OFFICIAL_ACADEMIC_BASE, isATrustBase, ACADEMIC_BASE_KEY, subscribeAcademicBase } from '../src/services/academic/base.js';
+import { splitCourseCellFields } from '../src/utils/courseCell.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -24,10 +28,12 @@ const api={
  getCalendarInfo:async()=>({notices:[]}),getTimetable:async()=>({cells:[],unarranged:[]})
 };
 const env={ref,reactive,computed,academicApi:api,Date,console,profileStatusFields,
+ storageWriteBatchChecked:entries=>storageWriteBatchChecked(entries,{get:key=>store.get(key)??null,set:(key,value)=>store.set(key,value),remove:key=>store.delete(key)}),
  storageGetItem:key=>store.get(key)||null,storageSetItem:(key,value)=>store.set(key,String(value)),storageRemoveItem:key=>store.delete(key),
  saveCredential:(username,password)=>store.set('better_hrbust_saved_credential',JSON.stringify({username,password})),
  clearCredential:()=>store.delete('better_hrbust_saved_credential'),
- termScope,getOverlayScope,recordForScope,visibleOverrides,replaceScopedOverride,removeScopedOverride,
+ termScope,getOverlayScope,recordForScope,visibleOverrides,replaceScopedOverride,removeScopedOverride,legacyOverrideOwner,pendingLegacyOverrides,adoptOneLegacyOverride,
+ verifiedOfficialScope,schoolDateKey,officialJournalRevision,advanceOfficialJournal,diffOfficialRows,usableJournal,localScheduleNotes,OFFICIAL_ACADEMIC_BASE,isATrustBase,ACADEMIC_BASE_KEY,subscribeAcademicBase,splitCourseCellFields,
  normalizeCancelledCourse,normalizeCustomCourse,normalizeTimetableReschedule,
  registerDataCacheCleaner:fn=>cleaners.push(fn),clearRegisteredDataCaches:options=>cleaners.forEach(fn=>fn(options)),registerCourseColors:()=>{}};
 function load(file, additions={}) {
