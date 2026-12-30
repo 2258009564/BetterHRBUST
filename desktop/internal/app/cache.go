@@ -210,6 +210,7 @@ func (s *State) restoreCachedLoads() {
 			cs.Building, cs.Week = buildingIdx, weekIdx
 			restored := restoreClassroomCoverage(schedule.Schedule, cs.Buildings.Value.Buildings[buildingIdx].Name, schedule.Week)
 			cs.Schedule.Value, cs.Schedule.Ready, cs.Schedule.Stale = restored, true, true
+			cs.scheduleArea, cs.scheduleBuilding, cs.scheduleWeek = schedule.AreaID, schedule.BuildingID, schedule.Week
 		}
 	}
 	if tasks, ok := readCache[[]campus.EvaluationTask](s, model.KeyCacheEvaluationTasks); ok {

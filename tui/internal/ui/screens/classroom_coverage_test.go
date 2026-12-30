@@ -48,6 +48,9 @@ func TestClassroomCoverageActualTUI(t *testing.T) {
 			items = row("示例B", 12, 0)
 		case "3":
 			items = row("示例A", 12, 12)
+		case "4":
+			fmt.Fprint(w, `<table id="title"><tr><td><div>2026秋其他楼 第10周 周四(11-05) 教室占用维护</div></td></tr></table><table class="infolist_tab">`+row("其他楼教室", 12, 0)+`</table>`)
+			return
 		default:
 			http.Error(w, "synthetic failure", 500)
 			return
@@ -68,11 +71,11 @@ func TestClassroomCoverageActualTUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Verify the exact same real service data reaches the terminal screen.
-	schedule, err := svc.ClassroomWeekSchedule(context.Background(), "A", "B", 10)
+	schedule, err := svc.ClassroomWeekSchedule(context.Background(), "A", "B", 10, "示例楼")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(schedule.Days) != 3 || len(schedule.FailedDays) != 4 {
+	if len(schedule.Days) != 3 || len(schedule.FailedDays) != 4 || !strings.Contains(schedule.Errors[4], "其他教学楼") {
 		t.Fatalf("unexpected coverage %+v", schedule.FailedDays)
 	}
 	deps := ui.Deps{Sync: svc, Themes: ui.NewThemeState(theme.New(theme.ANSI16, theme.TierASCII)), Week: 10}
@@ -98,6 +101,12 @@ func TestClassroomCoverageActualTUI(t *testing.T) {
 	}
 	if strings.Contains(detail, "周二  1-12:空") {
 		t.Fatal("missing row shown as free")
+	}
+	// A delayed response from an earlier generation with identical area/building/week must not replace the current result.
+	current := s.sched
+	s.Update(classroomSchedMsg{areaID: s.currentAreaID(), buildingID: s.currentBuildingID(), week: s.week, generation: s.scheduleGeneration - 1, sched: campus.ClassroomWeekSchedule{BuildingName: "旧请求教室"}})
+	if s.sched.BuildingName != current.BuildingName || len(s.sched.Rooms) != len(current.Rooms) {
+		t.Fatal("delayed older scope response replaced the current grid")
 	}
 	s.CycleFocus(1)
 	if !strings.Contains(s.View(), "空教室查询") {

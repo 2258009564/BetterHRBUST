@@ -334,11 +334,23 @@ struct ClassroomsDayResponse: Equatable {
     var dayVerified = false
     var rooms: [ClassroomRoom] = []
 
+    private func normalizedBuildingName(_ value:String)->String {
+        value.replacingOccurrences(of:"\\s+",with:"",options:.regularExpression)
+    }
+
+    func queryMismatch(week expectedWeek:Int, day expectedDay:Int, building expectedBuilding:String?=nil)->String? {
+        if !dayVerified && rooms.isEmpty {return "教务未返回教室占用表，请重新查询"}
+        guard dayVerified else {return nil}
+        if let expectedBuilding, !expectedBuilding.isEmpty, normalizedBuildingName(expectedBuilding) != normalizedBuildingName(buildingName) {
+            return "教务返回了其他教学楼（\(buildingName.isEmpty ? "未知" : buildingName)），请重新查询 \(expectedBuilding)"
+        }
+        if week != expectedWeek || day != expectedDay {return "教务返回的周次或日期不符，请重新查询"}
+        return nil
+    }
+
     /// A different date heading or a truncated grid must never produce a free-room claim.
     func roomsForDay(week expectedWeek: Int, day expectedDay: Int, building expectedBuilding: String? = nil) -> [ClassroomRoom] {
-        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression) }
-        let matchingBuilding = expectedBuilding.map { normalized($0) == normalized(buildingName) } ?? true
-        let confirmed = dayVerified && week == expectedWeek && day == expectedDay && matchingBuilding
+        let confirmed = dayVerified && queryMismatch(week:expectedWeek,day:expectedDay,building:expectedBuilding)==nil
         return rooms.map { room in
             var entry = room
             entry.occupancyVerified = confirmed && room.occupancyVerified == true

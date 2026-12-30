@@ -452,6 +452,7 @@ func (s *Service) ClassroomDaySchedule(
 	buildingID string,
 	week int,
 	day int,
+	expectedBuilding ...string,
 ) (ClassroomDaySchedule, error) {
 	fields := []FormField{
 		{Name: "aid", Value: defaultPlaceholder(aid, "-1")},
@@ -471,6 +472,9 @@ func (s *Service) ClassroomDaySchedule(
 	if !schedule.DayVerified && len(schedule.Rooms) == 0 {
 		return ClassroomDaySchedule{}, fmt.Errorf("教务未返回教室占用表")
 	}
+	if schedule.DayVerified && len(expectedBuilding) > 0 && expectedBuilding[0] != "" && compactStudyLabel(schedule.BuildingName) != compactStudyLabel(expectedBuilding[0]) {
+		return ClassroomDaySchedule{}, fmt.Errorf("教务返回了其他教学楼（%s），请重新查询 %s", schedule.BuildingName, expectedBuilding[0])
+	}
 	if schedule.DayVerified && (schedule.Day != day || schedule.Week != week) {
 		return ClassroomDaySchedule{}, fmt.Errorf("教务返回第%d周周%d，与所选第%d周周%d不符", schedule.Week, schedule.Day, week, day)
 	}
@@ -483,6 +487,7 @@ func (s *Service) ClassroomWeekSchedule(
 	aid string,
 	buildingID string,
 	week int,
+	expectedBuilding ...string,
 ) (ClassroomWeekSchedule, error) {
 	if err := s.requireSession(); err != nil {
 		return ClassroomWeekSchedule{}, err
@@ -499,7 +504,7 @@ func (s *Service) ClassroomWeekSchedule(
 		wg.Add(1)
 		go func(day int) {
 			defer wg.Done()
-			sched, err := s.ClassroomDaySchedule(ctx, aid, buildingID, week, day)
+			sched, err := s.ClassroomDaySchedule(ctx, aid, buildingID, week, day, expectedBuilding...)
 			results[day-1] = dayResult{day: day, schedule: sched, err: err}
 		}(d)
 	}

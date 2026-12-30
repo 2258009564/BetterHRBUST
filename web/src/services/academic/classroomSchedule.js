@@ -275,6 +275,18 @@ export function summarizeRooms(rooms, options = {}) {
   });
 }
 
+/** Explicitly mismatched teaching building/date must not enter the selected query's cache. */
+export function classroomResponseError(schedule, {week, day, buildingName = ''}) {
+  if (!schedule || (!schedule.dayVerified && !schedule.rooms?.length)) return '教务未返回教室占用表，请重新查询';
+  if (!schedule.dayVerified) return ''; // a structurally incomplete heading is shown as unknown, never free
+  const normalize = value => String(value || '').replace(/\s+/g,'');
+  if (buildingName && normalize(schedule.buildingName) !== normalize(buildingName)) {
+    return `教务返回了其他教学楼（${schedule.buildingName || '未知'}），请重新查询 ${buildingName}`;
+  }
+  if (Number(schedule.week) !== Number(week) || Number(schedule.day) !== day) return '教务返回的周次或日期不符，请重新查询';
+  return '';
+}
+
 /** 每间教室只采信完整的十二节占用表。某日没有该房间的记录，不代表全天无课。 */
 export function summarizeClassroomCoverage(entries, selectedWeek, dayFilter = 0) {
   const byId = new Map();

@@ -36,6 +36,8 @@ type classroomBuildingsMsg struct {
 }
 
 type classroomSchedMsg struct {
+	areaID     string
+	generation int
 	buildingID string
 	week       int
 	sched      campus.ClassroomWeekSchedule
@@ -57,6 +59,7 @@ type Classroom struct {
 	minSpan               int // 2 = 连堂自习, 1 = 任意单节
 	studyOpen             bool
 	studyMin, studyBuffer int
+	scheduleGeneration    int
 
 	loading bool
 	errText string
@@ -137,6 +140,7 @@ func (s *Classroom) fetchBuildings(aid string) tea.Cmd {
 	if s.deps.Sync == nil || !s.deps.Sync.Status().HasSession {
 		return nil
 	}
+	s.scheduleGeneration++ // invalidate in-flight room queries immediately when changing area
 	s.loading = true
 	s.errText = ""
 	syncSvc := s.deps.Sync
@@ -162,12 +166,15 @@ func (s *Classroom) fetchSchedule() tea.Cmd {
 	s.loading = true
 	s.errText = ""
 	week := s.week
+	buildingName := s.currentBuildingName()
+	s.scheduleGeneration++
+	generation := s.scheduleGeneration
 	syncSvc := s.deps.Sync
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		sched, err := syncSvc.ClassroomWeekSchedule(ctx, aid, bld, week)
-		return classroomSchedMsg{buildingID: bld, week: week, sched: sched, err: err}
+		sched, err := syncSvc.ClassroomWeekSchedule(ctx, aid, bld, week, buildingName)
+		return classroomSchedMsg{areaID: aid, generation: generation, buildingID: bld, week: week, sched: sched, err: err}
 	}
 }
 
@@ -247,7 +254,7 @@ func (s *Classroom) Update(msg tea.Msg) (ui.Screen, tea.Cmd) {
 		s.buildingIdx = 0
 		return s, s.fetchSchedule()
 	case classroomSchedMsg:
-		if typed.buildingID != s.currentBuildingID() || typed.week != s.week {
+		if typed.areaID != s.currentAreaID() || typed.generation != s.scheduleGeneration || typed.buildingID != s.currentBuildingID() || typed.week != s.week {
 			return s, nil
 		}
 		s.loading = false

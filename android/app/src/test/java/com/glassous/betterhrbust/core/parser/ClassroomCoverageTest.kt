@@ -33,4 +33,13 @@ class ClassroomCoverageTest {
         assertEquals(0,wrong.freeSpan)
         assertEquals((1..7).toList(),wrong.unknownDays)
     }
+    @Test fun explicitlyDifferentBuildingCannotSupplySelectedRoomAvailability() {
+        val response = schedule(1,room("其他楼教室")).copy(buildingName="其他楼")
+        assertTrue(ClassroomCoverage.responseError(response,10,1,"示例楼")!!.contains("其他教学楼"))
+        val wrong = ClassroomCoverage.summarize(mapOf(1 to response),10,1,"示例楼").single()
+        assertEquals(0,wrong.freeSpan)
+        assertFalse(wrong.allFree)
+        assertNull(ClassroomCoverage.responseError(schedule(1,room("示例教室")),10,1,"示 例 楼"))
+    }
+
 }
