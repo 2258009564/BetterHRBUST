@@ -172,6 +172,12 @@ test('培养方案实际入口：课组达到学分仍缺一门，同名异号�
         await page
           .getByText('课组要求或课程归属待核对', { exact: true })
           .waitFor();
+        const field = page.getByRole('searchbox', {name: '搜索课组、课程名或课程号'});
+        await field.fill(' B ');
+        await page.getByRole('region', {name: '查询培养方案课程'}).getByText('B', {exact:true}).waitFor();
+        assert.equal(await page.getByText('按已出成绩还差 1 门', {exact: true}).count(), 0);
+        await field.press('Escape');
+        await page.getByText('按已出成绩还差 1 门', {exact: true}).waitFor();
         const button = page.getByRole('button', {
           name: '查看课组内课程（2 门）'
         });

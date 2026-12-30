@@ -28,6 +28,8 @@ import com.glassous.betterhrbust.core.ui.components.AppPullToRefreshBox
 import com.glassous.betterhrbust.core.ui.components.EmptyView
 import com.glassous.betterhrbust.core.ui.components.LoadingView
 import com.glassous.betterhrbust.core.ui.theme.AppShapes
+import com.glassous.betterhrbust.core.util.PlanGroupGaps
+import com.glassous.betterhrbust.core.util.searchPlanCourses
 import com.glassous.betterhrbust.core.util.GpaCalculator
 import com.glassous.betterhrbust.core.util.PlanCourseStatus
 import com.glassous.betterhrbust.core.util.ProgramGroupPresentation
@@ -117,6 +119,12 @@ fun ProgramScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val scoreFailure = report?.failures?.get(AcademicSyncManager.Item.SCORES)?.reason.orEmpty()
         .ifBlank { scoreError }
     val presentation = remember(plan, scores, profile?.major) { programPresentation(plan, scores, profile?.major.orEmpty()) }
+    var planQuery by remember(account, loginAt, username) { mutableStateOf("") }
+    val searching = planQuery.isNotBlank()
+    val matches = remember(plan, planQuery) {
+        if (searching) searchPlanCourses(plan?.groups.orEmpty().filterNot(PlanGroupGaps::isSummary), planQuery)
+        else emptyList()
+    }
     val partialPlan = plan != null && (presentation.requiredCredits == null ||
         presentation.groups.isEmpty() ||
         presentation.groups.any { it.requiredCredits == null || it.requiredCourses == null })
@@ -205,29 +213,36 @@ fun ProgramScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                         }
                     }
                     item { ProgramSummary(presentation, profile) }
-                    if (presentation.groups.isNotEmpty()) {
-                        item {
-                            Text("课组要求（${presentation.groups.size}）",
-                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
-                        }
-                        items(presentation.groups, key = { "group_" + it.group.id.ifBlank { it.group.name } }) {
-                            CurriculumGroupCard(it)
-                        }
-                    } else if (plan != null) {
-                        item {
-                            Text("教务尚未返回课组明细，可重新同步。", style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(4.dp))
-                        }
+                    if (plan?.groups?.isNotEmpty() == true) {
+                        item(key = "plan_search_field") { PlanSearchField(planQuery) { planQuery = it } }
                     }
-                    if (presentation.extraCategories.isNotEmpty()) {
-                        item {
-                            Text(if (plan == null) "成绩单课组" else "未归入方案课组",
-                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 4.dp))
+                    if (searching) {
+                        planSearchResults(matches)
+                    } else {
+                        if (presentation.groups.isNotEmpty()) {
+                            item {
+                                Text("课组要求（${presentation.groups.size}）",
+                                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                            }
+                            items(presentation.groups, key = { "group_" + it.group.id.ifBlank { it.group.name } }) {
+                                CurriculumGroupCard(it)
+                            }
+                        } else if (plan != null) {
+                            item {
+                                Text("教务尚未返回课组明细，可重新同步。", style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(4.dp))
+                            }
                         }
-                        items(presentation.extraCategories, key = { "extra_${it.name}" }) {
-                            ExtraCategoryCard(it)
+                        if (presentation.extraCategories.isNotEmpty()) {
+                            item {
+                                Text(if (plan == null) "成绩单课组" else "未归入方案课组",
+                                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 4.dp))
+                            }
+                            items(presentation.extraCategories, key = { "extra_${it.name}" }) {
+                                ExtraCategoryCard(it)
+                            }
                         }
                     }
                 }

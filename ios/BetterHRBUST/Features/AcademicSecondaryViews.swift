@@ -6,6 +6,7 @@ struct ProgramView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var expandedIds: Set<String> = []
+    @State private var planQuery = ""
 
     private var passedKeys: Set<String> {
         Set(app.scores.filter { $0.passed && PlanGroupGaps.published($0) && !$0.courseId.isEmpty }
@@ -40,38 +41,42 @@ struct ProgramView: View {
                     }
                 } else {
                     summaryCard
-                    Text("课组要求（\(app.curriculum.groups.count)）")
-                        .font(.headline)
-                        .padding(.horizontal, 4)
-
-                    LazyVGrid(
-                        columns: AdaptiveLayout.gridColumns(isRegular: horizontalSizeClass == .regular, minWidth: 340, spacing: 12),
-                        spacing: 12
-                    ) {
-                        ForEach(Array(app.curriculum.groups.enumerated()).filter { !PlanGroupGaps.isSummary($0.element) }, id: \.offset) { _, group in
-                            groupCard(group, gap: checks[PlanGroupGaps.key(group)])
-                        }
-                    }
-
-                    if !extraCategories.isEmpty {
-                        Text("方案外学分")
+                    if !planQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        PlanCourseLookup(hits: searchPlanCourses(app.curriculum.groups.filter { !PlanGroupGaps.isSummary($0) }, keyword: planQuery))
+                    } else {
+                        Text("课组要求（\(app.curriculum.groups.count)）")
                             .font(.headline)
                             .padding(.horizontal, 4)
+
                         LazyVGrid(
-                            columns: AdaptiveLayout.gridColumns(isRegular: horizontalSizeClass == .regular, minWidth: 300, spacing: 12),
-                            spacing: 10
+                            columns: AdaptiveLayout.gridColumns(isRegular: horizontalSizeClass == .regular, minWidth: 340, spacing: 12),
+                            spacing: 12
                         ) {
-                            ForEach(extraCategories) { cat in
-                                GlassCard(padding: 14, cornerRadius: 18) {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(cat.name).font(.subheadline.weight(.semibold))
-                                            Text(cat.property.ifEmpty("任选")).font(.caption).foregroundStyle(.secondary)
+                            ForEach(Array(app.curriculum.groups.enumerated()).filter { !PlanGroupGaps.isSummary($0.element) }, id: \.offset) { _, group in
+                                groupCard(group, gap: checks[PlanGroupGaps.key(group)])
+                            }
+                        }
+
+                        if !extraCategories.isEmpty {
+                            Text("方案外学分")
+                                .font(.headline)
+                                .padding(.horizontal, 4)
+                            LazyVGrid(
+                                columns: AdaptiveLayout.gridColumns(isRegular: horizontalSizeClass == .regular, minWidth: 300, spacing: 12),
+                                spacing: 10
+                            ) {
+                                ForEach(extraCategories) { cat in
+                                    GlassCard(padding: 14, cornerRadius: 18) {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(cat.name).font(.subheadline.weight(.semibold))
+                                                Text(cat.property.ifEmpty("任选")).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            Text("\(formatCleanNumber(cat.earned)) 学分")
+                                                .font(.headline)
+                                                .foregroundStyle(AppTheme.brand)
                                         }
-                                        Spacer()
-                                        Text("\(formatCleanNumber(cat.earned)) 学分")
-                                            .font(.headline)
-                                            .foregroundStyle(AppTheme.brand)
                                     }
                                 }
                             }
@@ -85,6 +90,8 @@ struct ProgramView: View {
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("培养方案")
+        .searchable(text: $planQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "课组、课程名或课程号")
+        .onChange(of: app.profile.studentNumber) { _, _ in planQuery = "" }
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await app.syncAll(manual: true) }
     }

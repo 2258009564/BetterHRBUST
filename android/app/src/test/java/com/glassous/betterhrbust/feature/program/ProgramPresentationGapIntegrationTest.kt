@@ -13,6 +13,8 @@ class ProgramPresentationGapIntegrationTest {
         val score = ScoreItem("2026","1","A","同名课","1","专业选修","85",3.0,48,"限选","","正常考试","60",true,false)
         val row = programPresentation(plan,ScoreResult(listOf(score)), "信息与计算科学").groups.single()
         assertEquals("按已出成绩还差 1 门", row.verifiedGap?.label())
+        assertEquals(listOf("B"), searchPlanCourses(plan.groups, " b ").single().courses.map { it.code })
+        assertEquals(listOf("A", "B"), plan.groups.single().courses.map { it.code })
         assertEquals(2, row.group.requiredCourses)
         assertEquals(4, row.requiredCourses) // Retained for legacy progress clients.
         assertEquals("countPolicy", programPresentation(plan, ScoreResult(listOf(score)), "软件工程").groups.single().verifiedGap?.state)
