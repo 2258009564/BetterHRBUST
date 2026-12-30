@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B7C650B433B1E3377AA00121 /* AcademicAccountCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C650B433B1E3377AA00122 /* AcademicAccountCache.swift */; };
 		D1B3000F98A57C90731F5A03 /* OfficialScheduleChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1B3000F98A57C90731F5A04 /* OfficialScheduleChanges.swift */; };
 		D1B3000F98A57C90731F5A01 /* TimetableScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1B3000F98A57C90731F5A02 /* TimetableScope.swift */; };
 		06AF0517C45CDECF45AA5E44 /* MineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EA617C629DA45D3E0022E09 /* MineView.swift */; };
@@ -44,6 +45,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B7C650B433B1E3377AA00122 /* AcademicAccountCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AcademicAccountCache.swift; sourceTree = "<group>"; };
 		D1B3000F98A57C90731F5A04 /* OfficialScheduleChanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfficialScheduleChanges.swift; sourceTree = "<group>"; };
 		D1B3000F98A57C90731F5A02 /* TimetableScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimetableScope.swift; sourceTree = "<group>"; };
 		012C29EB3BC69C1D6C00B0D0 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
@@ -169,6 +171,7 @@
 				E710DE6B8BFE7F4BAA3F19A1 /* GradeForecast.swift */,
 				D62A9999CF14111100BC1089 /* TimetableLogic.swift */,
 				D1B3000F98A57C90731F5A02 /* TimetableScope.swift */,
+				B7C650B433B1E3377AA00122 /* AcademicAccountCache.swift */,
 				D1B3000F98A57C90731F5A04 /* OfficialScheduleChanges.swift */,
 			);
 			path = Core;
@@ -286,6 +289,7 @@
 				E710DE6B8BFE7F4BAA3F19A0 /* GradeForecast.swift in Sources */,
 				3C5EF5928B3089EE60744241 /* TimetableLogic.swift in Sources */,
 				D1B3000F98A57C90731F5A01 /* TimetableScope.swift in Sources */,
+				B7C650B433B1E3377AA00121 /* AcademicAccountCache.swift in Sources */,
 				D1B3000F98A57C90731F5A03 /* OfficialScheduleChanges.swift in Sources */,
 				62BF9EB1A5E799C9D291E7F1 /* TimetableSheets.swift in Sources */,
 				B40E8CD4D3CF87EFFC9400E7 /* TimetableView.swift in Sources */,

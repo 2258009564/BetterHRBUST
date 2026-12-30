@@ -4,9 +4,19 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
 source_root="${FORECAST_SOURCE_ROOT:-$root}"
-python3 "$root/ios/scripts/extract-grade-forecast-identity.py" "$source_root/ios/BetterHRBUST/App/AppState.swift" "$source_root/ios/BetterHRBUST/Core/KeychainStore.swift" "$root/ios/scripts/GradeForecastIdentityAppFixture.swift" "$temp/AppFixture.swift"
 src=()
-for f in AcademicParsers Models GpaCalculator TimetableLogic GradeForecast;do
+calendarArgs=()
+if [[ -f "$source_root/ios/BetterHRBUST/Core/AcademicAccountCache.swift" && "${FORECAST_LEGACY:-0}" != 1 ]]; then
+    python3 "$root/ios/scripts/compose-grade-account-fixture.py"         "$root/ios/scripts/TimetableScopeAppFixture.swift" "$root/ios/scripts/GradeForecastIdentityAppFixture.swift" "$temp/template.swift"
+    python3 "$root/ios/scripts/extract-timetable-scope.py" "$source_root/ios/BetterHRBUST/App/AppState.swift" "$source_root/ios/BetterHRBUST/Core/KeychainStore.swift" "$temp/template.swift" "$temp/AppFixture.swift"
+    for file in TimetableScope AcademicAccountCache OfficialScheduleChanges; do
+        src+=("$source_root/ios/BetterHRBUST/Core/$file.swift")
+    done
+    calendarArgs+=("$source_root/shared/school-calendar.json")
+else
+    python3 "$root/ios/scripts/extract-grade-forecast-identity.py" "$source_root/ios/BetterHRBUST/App/AppState.swift" "$source_root/ios/BetterHRBUST/Core/KeychainStore.swift" "$root/ios/scripts/GradeForecastIdentityAppFixture.swift" "$temp/AppFixture.swift"
+fi
+for f in AcademicParsers Models GpaCalculator TimetableLogic GradeForecast; do
     src+=("$source_root/ios/BetterHRBUST/Core/$f.swift")
 done
 flags=()
@@ -14,7 +24,7 @@ if [[ "${FORECAST_LEGACY:-0}" = 1 ]]; then flags+=("-D" "LEGACY_FORECAST"); fi
 if [[ -n "${SWIFTSOUP_BUILD_DIR:-}" ]]; then
     module="$SWIFTSOUP_BUILD_DIR"
     "${SWIFTC:-swiftc}" "${flags[@]}" -I "$module/Modules" "${src[@]}" "$temp/AppFixture.swift" "$module"/SwiftSoup.build/*.swift.o "$module/Modules/SwiftSoup.o" -o "$temp/identity"
-    "$temp/identity" "$temp/cache"
+    "$temp/identity" "$temp/cache" "${calendarArgs[@]}"
 else
     : "${SWIFTSOUP_PATH:?Set SWIFTSOUP_PATH to local SwiftSoup checkout or SWIFTSOUP_BUILD_DIR to prebuilt module}"
     export SWIFTSOUP_PATH="$(cd "$SWIFTSOUP_PATH" && pwd)"
@@ -27,5 +37,5 @@ import Foundation
 let package = Package(name: "ForecastIdentity", dependencies: [.package(name:"SwiftSoup",path:ProcessInfo.processInfo.environment["SWIFTSOUP_PATH"]!)],
     targets:[.executableTarget(name:"ForecastIdentity",dependencies:[.product(name:"SwiftSoup",package:"SwiftSoup")])])
 SWIFT
-    swift run --package-path "$temp" --jobs 2 ForecastIdentity "$temp/cache"
+    swift run --package-path "$temp" --jobs 2 ForecastIdentity "$temp/cache" "${calendarArgs[@]}"
 fi

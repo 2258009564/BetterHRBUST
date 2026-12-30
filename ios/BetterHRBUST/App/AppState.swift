@@ -63,6 +63,9 @@ final class AppState: ObservableObject {
     @Published private var officialScheduleJournal: OfficialScheduleJournal?
     private var timetableEpoch = 0
     private var timetableSyncEpoch: Int?
+    private var academicCacheOwner: AcademicCacheOwner?
+    private var academicCourseTerm: String?
+
     @Published var scores: [ScoreItem] = []
     @Published private(set) var gradeForecastSource: GradeForecastSource?
     @Published private(set) var gradeForecastIdentity: GradeForecastIdentity?
@@ -328,6 +331,7 @@ final class AppState: ObservableObject {
             ?? CacheStore.load(GradeForecastIdentity.self, name: GradeForecastIdentity.activeFile)?.realm
             ?? gradeForecastRealm
         connectionMode = mode
+        invalidateAcademicCacheWhenRealmChanges()
         reloadScopedOverrides()
         http.setBaseUrl(resolvedBaseUrl())
         persistPreferences()
@@ -348,6 +352,7 @@ final class AppState: ObservableObject {
         if AcademicHttpClient.isOfficialBase(normalized) { connectionMode = .direct }
         else if AcademicHttpClient.isATrustBase(normalized) { connectionMode = .atrust }
         else { connectionMode = .custom }
+        invalidateAcademicCacheWhenRealmChanges()
         reloadScopedOverrides()
         http.setBaseUrl(normalized)
         persistPreferences()
@@ -418,31 +423,70 @@ final class AppState: ObservableObject {
         CacheStore.clearGradeForecastSources()
     }
 
-    func restoreCache() {
-        timetable = CacheStore.load(TimetableResult.self, name: "timetable.json") ?? timetable
-        scores = CacheStore.load([ScoreItem].self, name: "scores.json") ?? scores
-        profile = CacheStore.load(PersonalInfo.self, name: "profile.json") ?? profile
-        let account = username.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func clearAcademicProjection() {
+        gradeForecastIdentity = nil
+        gradeForecastSource = nil
+        profile = PersonalInfo(status: "")
+        realName = ""
+        timetable = TimetableResult()
+        baseTimetable = TimetableResult()
+        scores = []
         exams = []
         examHistoryOwner = ""
         examHistoryComplete = false
-        if let history = CacheStore.load(ExamHistoryCache.self, name: "exam-history.json") {
-            if history.belongs(to: account) {
-                exams = history.records
-                examHistoryComplete = history.complete
-                examHistoryOwner = account
-            }
-        } else if !account.isEmpty && profile.studentNumber == account,
-                  let legacy = CacheStore.load([ExamItem].self, name: "exams.json") {
-            // The older format cannot establish that every page was fetched.
-            exams = legacy
-            examHistoryComplete = false
-            examHistoryOwner = account
+        courses = []
+        academicCourseTerm = nil
+        curriculum = CurriculumPlanResult()
+        notices = []
+        evaluations = []
+        lastSyncAt = nil
+        academicInitializedForStudent = ""
+    }
+
+    private func activateAcademicOwner(_ owner: AcademicCacheOwner?, restoreDisk: Bool) {
+        if let owner, owner == academicCacheOwner { return }
+        clearAcademicProjection()
+        academicCacheOwner = owner
+        guard restoreDisk, let owner, let cache = CacheStore.loadAcademicAccount(owner) else { return }
+        profile = cache.profile
+        realName = profile.realName
+        timetable = cache.timetable
+        baseTimetable = cache.baseTimetable
+        scores = cache.scores
+        exams = cache.exams
+        examHistoryOwner = owner.account
+        examHistoryComplete = cache.examHistoryComplete
+        year = cache.year
+        term = cache.term
+        courses = cache.activeCourses(calendar: SchoolCalendar.load(), today: TimetableAcademicScope.campusDate(Date()))
+        academicCourseTerm = courses.isEmpty && !cache.courses.isEmpty ? nil : cache.courseTerm
+        curriculum = cache.curriculum
+        notices = cache.notices
+        lastSyncAt = cache.lastSyncAt
+    }
+
+    private func invalidateAcademicCacheWhenRealmChanges() {
+        if academicCacheOwner?.realm != timetableRealm {
+            examHistoryGeneration += 1
+            activateAcademicOwner(nil, restoreDisk: false)
+            studentId = ""
+            year = ""
+            term = ""
         }
-        courses = CacheStore.load([CurrentCourseItem].self, name: "courses.json") ?? courses
-        curriculum = CacheStore.load(CurriculumPlanResult.self, name: "curriculum.json") ?? curriculum
-        notices = CacheStore.load([NoticeItem].self, name: "notices.json") ?? notices
-        baseTimetable = CacheStore.load(TimetableResult.self, name: "timetable-base-v1.json") ?? TimetableResult()
+    }
+
+    private func updateAcademicCourses(_ context: StudentContext) {
+        guard context.verifiedTerm == true, let key = AcademicAccountCache.termKey(year: context.year, term: context.term) else { return }
+        if academicCourseTerm != key {
+            courses = []
+            academicCourseTerm = key
+        }
+        // A known same-term result remains available if a partial response has no readable rows.
+        if !context.courses.isEmpty { courses = context.courses }
+    }
+
+    func restoreCache() {
+        let legacyProfile = CacheStore.load(PersonalInfo.self, name: "profile.json")
         // Capture a known original owner before a new account can replace the old profile.
         do {
             if let saved = try CacheStore.loadTimetableArchive() {
@@ -450,7 +494,7 @@ final class AppState: ObservableObject {
             } else {
                 var created = TimetableOverrideArchive()
                 if !isDemoMode, timetableRealm == "official", !username.isEmpty, !studentId.isEmpty,
-                   profile.studentNumber == username {
+                   legacyProfile?.studentNumber == username {
                     created.legacyOwner = TimetableAcademicScope.key([timetableRealm, username, studentId])
                     created.legacy = CacheStore.load(TimetableOverridesPayload.self, name: "overrides.json") ?? TimetableOverridesPayload()
                 }
@@ -460,10 +504,28 @@ final class AppState: ObservableObject {
         } catch {
             timetableArchive = nil
         }
-        if !username.isEmpty && !profile.studentNumber.isEmpty && username != profile.studentNumber {
-            timetable = TimetableResult()
-            baseTimetable = TimetableResult()
+
+        // No per-section cache without owner metadata may become another account's current data.
+        academicCacheOwner = nil
+        let owner = isLoggedIn ? AcademicCacheOwner.make(realm: timetableRealm, account: username, studentId: studentId) : nil
+        // A stored preference identifies the requested projection, but does not independently authorize a future write.
+        activateAcademicOwner(owner, restoreDisk: true)
+        // Earlier scoped timetable pairs already have their own positive proof of account/realm/term.
+        // They can be recovered independently, never using the unscoped scores or other personal fields.
+        if profile.studentNumber.isEmpty, let owner,
+           let combine = CacheStore.load(TimetableResult.self, name: "timetable.json"),
+           let base = CacheStore.load(TimetableResult.self, name: "timetable-base-v1.json"),
+           let scope = TimetableAcademicScope.activeScope(combine: combine, base: base,
+                realm: owner.realm, account: owner.account, studentId: owner.studentId,
+                profileAccount: owner.account, now: Date()) {
+            profile = PersonalInfo(studentNumber: owner.account, status: "")
+            timetable = combine
+            baseTimetable = base
+            year = scope.year
+            term = scope.term
         }
+        if profile.studentNumber.isEmpty { academicCacheOwner = nil }
+        loadGradeForecastSource(owner: username)
         reloadScopedOverrides()
         if let scope = activeTermScope {
             year = scope.year
@@ -476,20 +538,37 @@ final class AppState: ObservableObject {
         exams = []
         examHistoryOwner = ""
         examHistoryComplete = false
-        loadGradeForecastSource(owner: username)
     }
 
-    func persistCache() {
-        CacheStore.save(timetable, name: "timetable.json")
-        CacheStore.save(scores, name: "scores.json")
-        if !examHistoryOwner.isEmpty && examHistoryOwner == username.trimmingCharacters(in: .whitespacesAndNewlines) {
-            CacheStore.save(ExamHistoryCache(owner: examHistoryOwner, records: exams, complete: examHistoryComplete), name: "exam-history.json")
+    func clearAcademicAccountCache() {
+        timetableEpoch += 1
+        clearExamHistory()
+        let cleared = CacheStore.clearAcademic()
+        officialScheduleJournal = nil
+        activateAcademicOwner(nil, restoreDisk: false)
+        reloadScopedOverrides()
+        if !cleared {
+            lastError = "无法完整清理本机教务缓存，请检查存储空间后重试"
+            showSyncBanner(lastError, isError: true)
         }
-        CacheStore.save(profile, name: "profile.json")
-        CacheStore.save(courses, name: "courses.json")
-        CacheStore.save(curriculum, name: "curriculum.json")
-        CacheStore.save(notices, name: "notices.json")
-        CacheStore.save(baseTimetable, name: "timetable-base-v1.json")
+    }
+
+    @discardableResult
+    func persistCache() -> Bool {
+        guard isLoggedIn, let owner = academicCacheOwner,
+              owner == AcademicCacheOwner.make(realm: timetableRealm, account: username, studentId: studentId),
+              profile.studentNumber.trimmingCharacters(in: .whitespacesAndNewlines) == owner.account else { return false }
+        let examOwned = examHistoryOwner == owner.account
+        let cache = AcademicAccountCache(owner: owner, profile: profile, timetable: timetable, baseTimetable: baseTimetable,
+            scores: scores, exams: examOwned ? exams : [], examHistoryComplete: examOwned && examHistoryComplete,
+            courses: courses, curriculum: curriculum, notices: notices, year: year, term: term,
+            courseTerm: academicCourseTerm, lastSyncAt: lastSyncAt)
+        do { try CacheStore.saveAcademicAccount(cache); return true }
+        catch {
+            lastError = "教务数据已读取，但未能保存到本机，请检查设备存储空间"
+            showSyncBanner(lastError, isError: true)
+            return false
+        }
     }
 
     #if DEBUG
@@ -502,6 +581,8 @@ final class AppState: ObservableObject {
         showSessionBanner = false
         username = MockData.studentNumber
         studentId = "10001"
+        activateAcademicOwner(AcademicCacheOwner.make(realm: timetableRealm, account: username, studentId: studentId), restoreDisk: false)
+        academicCourseTerm = AcademicAccountCache.termKey(year: year, term: term)
         realName = MockData.profile.realName
         profile = MockData.profile
         courses = MockData.courses
@@ -610,18 +691,23 @@ final class AppState: ObservableObject {
             guard requestEpoch == timetableEpoch else { return "登录已取消，请重新操作" }
             let context = AcademicParsers.parseStudentContext(contextHtml)
             examHistoryGeneration += 1
+            #if DEBUG
+            self.isDemoMode = false
+            #endif
+            let newOwner = AcademicCacheOwner.make(realm: timetableRealm, account: trimmedNumber, studentId: context.studentId)
+            activateAcademicOwner(newOwner, restoreDisk: true)
             if examHistoryOwner != trimmedNumber {
                 exams = []
                 examHistoryOwner = trimmedNumber
                 examHistoryComplete = false
             }
             self.username = trimmedNumber
-            self.studentId = context.studentId.isEmpty ? username : context.studentId
+            self.studentId = context.studentId
             self.year = context.year
             self.term = context.term
             self.profile = info
             self.realName = info.realName
-            self.courses = context.courses
+            updateAcademicCourses(context)
             self.isLoggedIn = true
             #if DEBUG
             self.isDemoMode = false
@@ -662,6 +748,7 @@ final class AppState: ObservableObject {
         examHistoryGeneration += 1
         let wasDemo = isDemoMode
         isLoggedIn = false
+        activateAcademicOwner(nil, restoreDisk: false)
         reloadScopedOverrides()
         #if DEBUG
         isDemoMode = false
@@ -725,7 +812,7 @@ final class AppState: ObservableObject {
             let profileHtml = try await http.get("showPersonalInfo.do", preferred: .utf8)
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
             let parsedProfile = AcademicParsers.parsePersonalInfo(profileHtml)
-            guard requestEpoch == timetableEpoch, examGeneration == examHistoryGeneration, isLoggedIn else { return }
+            guard examGeneration == examHistoryGeneration, requestEpoch == timetableEpoch, isLoggedIn else { return }
             guard !syncingAccount.isEmpty && parsedProfile.studentNumber.trimmingCharacters(in: .whitespacesAndNewlines) == syncingAccount else {
                 observeTimetableTerm(nil, clearUnverified: false)
                 throw AcademicError.sessionExpired
@@ -743,34 +830,42 @@ final class AppState: ObservableObject {
                 let context = AcademicParsers.parseStudentContext(courseHtml)
                 observedTerm = TimetableAcademicScope.verify(realm: timetableRealm, account: username,
                     profileAccount: parsedProfile.studentNumber, context: context, calendar: SchoolCalendar.load(), now: Date())
-                if !context.studentId.isEmpty { studentId = context.studentId }
+                if let owner = AcademicCacheOwner.make(realm: timetableRealm, account: syncingAccount, studentId: context.studentId) {
+                    activateAcademicOwner(owner, restoreDisk: true)
+                    studentId = context.studentId
+                    profile = parsedProfile
+                    realName = parsedProfile.realName
+                }
                 if !context.year.isEmpty { year = context.year }
                 if !context.term.isEmpty { term = context.term }
+                updateAcademicCourses(context)
                 if !forecastOwner.isEmpty && GradeForecastSource.account(parsedProfile.studentNumber) == forecastOwner {
                     if context.studentId.isEmpty {
-                        // A successful page without an internal ID cannot corroborate an earlier session identity.
                         if gradeForecastGeneration == forecastGeneration { invalidateGradeForecastIdentity() }
-                    } else {
+                    } else if academicCacheOwner == AcademicCacheOwner.make(realm: timetableRealm, account: syncingAccount, studentId: context.studentId) {
                         forecastIdentity = confirmGradeForecastIdentity(owner: forecastOwner, realm: forecastRealm,
                                                                         studentID: context.studentId, generation: forecastGeneration)
                     }
                 }
-                if !context.courses.isEmpty {
-                    courses = context.courses
-                    if context.verifiedTerm == true, let identity = forecastIdentity {
-                        updateGradeForecastSource(identity: identity, generation: forecastGeneration,
-                                                  courses: context.courses, year: context.year, term: context.term)
-                    }
+                if context.verifiedTerm == true, !context.courses.isEmpty, let identity = forecastIdentity {
+                    updateGradeForecastSource(identity: identity, generation: forecastGeneration,
+                                              courses: context.courses, year: context.year, term: context.term)
                 }
             }
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
             observeTimetableTerm(observedTerm, clearUnverified: false)
-            if studentId.isEmpty,
+            if academicCacheOwner == nil || studentId.isEmpty,
                let modifyHtml = try? await http.get("student/studentinfo/studentInfoModifyIndex.do", preferred: CharsetDecoder.gbk, sessionSensitive: false),
+               !AcademicParsers.isLoginPage(modifyHtml),
                let fallbackId = modifyHtml.firstMatch(#"name=["']stuUserId["'][^>]*value=["'](\d+)["']"#)
                    ?? modifyHtml.firstMatch(#"value=["'](\d+)["'][^>]*name=["']stuUserId["']"#) {
                 guard requestEpoch == timetableEpoch, isLoggedIn else { return }
                 studentId = fallbackId
+                if let owner = AcademicCacheOwner.make(realm: timetableRealm, account: syncingAccount, studentId: fallbackId) {
+                    activateAcademicOwner(owner, restoreDisk: true)
+                    profile = parsedProfile
+                    realName = parsedProfile.realName
+                }
             }
 
             // 3. 成绩改用 GET（与桌面端一致），支持 aTrust /verify 透明续签
@@ -899,22 +994,26 @@ final class AppState: ObservableObject {
             }
 
             guard requestEpoch == timetableEpoch, examGeneration == examHistoryGeneration, isLoggedIn else { return }
-            if warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope,
-               !advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
-                warnings.append("课表变更")
-            }
             sessionExpired = false
             showSessionBanner = false
             lastSyncAt = Date()
             lastError = ""
-            if manual {
+            let saved = persistCache()
+            if saved, warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope,
+               !advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
+                warnings.append("课表变更")
+            }
+            if !saved, lastError.isEmpty {
+                lastError = "本次教务数据未确认账号归属，未写入本机缓存"
+                if manual { showSyncBanner(lastError, isError: true) }
+            }
+            if manual, saved {
                 if warnings.isEmpty {
                     showSyncBanner("同步完成", isError: false)
                 } else {
                     showSyncBanner("同步完成（部分项未更新：\(warnings.joined(separator: "、"))）", isError: false)
                 }
             }
-            persistCache()
             persistPreferences()
         } catch {
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
@@ -1084,10 +1183,14 @@ final class AppState: ObservableObject {
             return
         }
         #endif
+        let requestEpoch = timetableEpoch
+        guard isLoggedIn else { return }
         do {
             let html = try await http.get("eva/index/resultlist.jsdo?_t=\(Int(Date().timeIntervalSince1970 * 1000))", preferred: CharsetDecoder.gbk)
+            guard requestEpoch == timetableEpoch, isLoggedIn else { return }
             evaluations = AcademicParsers.parseEvaluationTasks(html)
         } catch {
+            guard requestEpoch == timetableEpoch, isLoggedIn else { return }
             lastError = error.localizedDescription
         }
     }
