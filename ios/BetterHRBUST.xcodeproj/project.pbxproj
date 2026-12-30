@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B7C650B433B1E3377AA00113 /* PortableCourseMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C650B433B1E3377AA00114 /* PortableCourseMapping.swift */; };
+		B7C650B433B1E3377AA00111 /* PortableBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C650B433B1E3377AA00112 /* PortableBackup.swift */; };
 		D1B3000F98A57C90731F5A01 /* TimetableScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1B3000F98A57C90731F5A02 /* TimetableScope.swift */; };
 		06AF0517C45CDECF45AA5E44 /* MineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EA617C629DA45D3E0022E09 /* MineView.swift */; };
 		1286BA981F95C8E9359177D1 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 012C29EB3BC69C1D6C00B0D0 /* Models.swift */; };
@@ -41,6 +43,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B7C650B433B1E3377AA00114 /* PortableCourseMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortableCourseMapping.swift; sourceTree = "<group>"; };
+		B7C650B433B1E3377AA00112 /* PortableBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortableBackup.swift; sourceTree = "<group>"; };
 		D1B3000F98A57C90731F5A02 /* TimetableScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimetableScope.swift; sourceTree = "<group>"; };
 		012C29EB3BC69C1D6C00B0D0 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		0246391E68C5C430C9400AE3 /* TimetableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimetableView.swift; sourceTree = "<group>"; };
@@ -161,6 +165,8 @@
 				012C29EB3BC69C1D6C00B0D0 /* Models.swift */,
 				D62A9999CF14111100BC1089 /* TimetableLogic.swift */,
 				D1B3000F98A57C90731F5A02 /* TimetableScope.swift */,
+				B7C650B433B1E3377AA00114 /* PortableCourseMapping.swift */,
+				B7C650B433B1E3377AA00112 /* PortableBackup.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -275,6 +281,8 @@
 				E590B933C95273602607BACB /* Theme.swift in Sources */,
 				3C5EF5928B3089EE60744241 /* TimetableLogic.swift in Sources */,
 				D1B3000F98A57C90731F5A01 /* TimetableScope.swift in Sources */,
+				B7C650B433B1E3377AA00113 /* PortableCourseMapping.swift in Sources */,
+				B7C650B433B1E3377AA00111 /* PortableBackup.swift in Sources */,
 				62BF9EB1A5E799C9D291E7F1 /* TimetableSheets.swift in Sources */,
 				B40E8CD4D3CF87EFFC9400E7 /* TimetableView.swift in Sources */,
 			);

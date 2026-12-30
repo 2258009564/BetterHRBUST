@@ -214,6 +214,7 @@ internal fun MineScreen(
     }
 
     var showClearCacheDialog by remember { mutableStateOf(false) }
+    var showPortableBackup by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     // AI 模型设置：与 AI 助手页顶栏设置复用同一套底部面板（同一份加密密钥存储）
@@ -1055,6 +1056,12 @@ internal fun MineScreen(
                             contentPadding = PaddingValues(vertical = 6.dp)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                MineActionRow(
+                                    icon = Icons.Default.CalendarMonth,
+                                    title = "本地备份",
+                                    subtitle = "迁移手动课程和外观",
+                                    onClick = { showPortableBackup = true }
+                                )
                                 val pinSupported = widgetManager.isRequestPinAppWidgetSupported
                                 val manualPinInstructions = pinHelp
                                 MineActionRow(
@@ -1455,6 +1462,10 @@ internal fun MineScreen(
                     }
                 }
             )
+        }
+
+        if (showPortableBackup) {
+            PortableBackupDialog(academicRepo, prefsManager, onDismiss = { showPortableBackup = false })
         }
 
         if (showClearCacheDialog) {

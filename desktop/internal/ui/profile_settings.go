@@ -240,9 +240,14 @@ func buildSettingsView(c *ui.Context, s *app.State) {
 					}
 				})
 
-				if md3e.Button(c.Key("settings-appearance"), "界面设置", md3e.ButtonOptions{Variant: md3e.ButtonTonal, LeadingIcon: symbols.Palette.Draw}).Clicked() {
-					s.Navigate("appearance")
-				}
+				ui.Row(c).Wrap().Gap(8).Children(func() {
+					if md3e.Button(c.Key("settings-appearance"), "界面设置", md3e.ButtonOptions{Variant: md3e.ButtonTonal, LeadingIcon: symbols.Palette.Draw}).Clicked() {
+						s.Navigate("appearance")
+					}
+					if md3e.Button(c.Key("settings-portable-backup"), "本地备份", md3e.ButtonOptions{Variant: md3e.ButtonOutlined, LeadingIcon: symbols.Download.Draw}).Clicked() {
+						s.Backup.Open = true
+					}
+				})
 
 			})
 		}, theme.TonalSurfaceCardOptions{Padding: 20, Radius: theme.RadiusCard})
@@ -402,6 +407,7 @@ func buildSettingsView(c *ui.Context, s *app.State) {
 		buildSettingsUninstall(c, s)
 	})
 	// 弹窗统一放在 pageContainer 外层，避免 0x0 锚点参与 Gap(16) 产生多余间距
+	buildPortableBackupDialog(c, s)
 	buildSettingsMonetDialog(c, s)
 	buildSettingsAIDialog(c, s)
 	buildSettingsCLIDialog(c, s)

@@ -40,6 +40,8 @@
       </div>
     </UiCard>
 
+    <PortableBackupCard />
+
     <!-- System Architecture & Probe Summary Card -->
     <UiCard title="关于 BetterHRBUST">
       <div class="text-[13px] text-[var(--md-sys-color-on-surface-variant)] space-y-3.5 leading-relaxed">
@@ -154,6 +156,7 @@ import UiButton from '@/components/ui/UiButton.vue';
 import UiModal from '@/components/ui/UiModal.vue';
 import UiTabs from '@/components/ui/UiTabs.vue';
 import Icon from '@/components/icons/Icon.vue';
+import PortableBackupCard from '@/components/settings/PortableBackupCard.vue';
 import AcademicBaseCard from '@/components/settings/AcademicBaseCard.vue';
 import AiSettingsCard from '@/components/settings/AiSettingsCard.vue';
 import ContributorsSection from '@/components/settings/ContributorsSection.vue';

@@ -68,3 +68,18 @@ export function storageRemoveItem(key) {
     // 忽略
   }
 }
+
+// Backup import must distinguish a failed disk write from a successful restore.
+export function storageGetItemStrict(key) {
+  return MODE === 'gm' ? gmGet(key) : localStorage.getItem(key);
+}
+export function storageSetItemChecked(key, value) {
+  if (MODE === 'gm') gmSet(key, value);
+  else localStorage.setItem(key, value);
+  if(storageGetItemStrict(key)!==value) throw Error('本机未能保存备份内容');
+}
+export function storageRemoveItemChecked(key) {
+  if (MODE === 'gm') gmRemove(key);
+  else localStorage.removeItem(key);
+  if(storageGetItemStrict(key)!==null) throw Error('本机未能保存外观设置');
+}

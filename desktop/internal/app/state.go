@@ -299,6 +299,7 @@ type State struct {
 	PlanCourses          PlanCoursesUIState
 	Portal               PortalUIState
 	Settings             SettingsDraft
+	Backup               PortableBackupDraft
 	AI                   AIState
 	Classroom            ClassroomState
 	Evaluation           EvaluationState

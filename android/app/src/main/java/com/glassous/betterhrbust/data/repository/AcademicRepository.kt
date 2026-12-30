@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.glassous.betterhrbust.core.util.PortableBackup
+import com.glassous.betterhrbust.core.util.PortableCourseOps
 
 class AcademicRepository(
     private val client: AcademicHttpClient,
@@ -1069,6 +1071,41 @@ class AcademicRepository(
                 NoticeItem(id = it.id, title = it.title, content = it.content, date = it.date)
             }
         }.getOrDefault(emptyList())
+    }
+
+    data class BackupScope(val username: String, val studentId: String, val loginAt: Long, val semester: String)
+    data class BackupCourseSnapshot(val scope: BackupScope, val courses: List<PortableBackup.Course>)
+    private suspend fun backupScope(): BackupScope {
+        val p = prefs.preferencesFlow.firstOrNull() ?: error("请先登录并同步课表")
+        val profile = getCachedProfileOnce(p.username) ?: error("当前账号尚未确认")
+        val scope = LegacyTimetableScope.capture(
+            p.username, profile.studentNumber, p.studentId, p.lastLoginAt,
+            p.year, p.term, p.connectionMode, p.lastFullSyncDate, LocalDate.now(ZoneId.of("Asia/Shanghai"))
+        ) ?: error("当前学期尚未确认")
+        val table = database.timetableDao().getTimetableOnce(scope.studentId) ?: error("请先同步完整课表")
+        require(table.semesterId == scope.semesterId &&
+            json.decodeFromString<TimetableResult>(table.json).completeGrid) { "请先同步完整课表" }
+        return BackupScope(scope.account, scope.studentId, scope.loginAt, scope.semesterId)
+    }
+    private suspend fun backupOverrides(studentId: String): TimetableOverridesPayload {
+        val entity = database.timetableOverrideDao().getOverridesOnce(studentId)
+        return if (entity == null) TimetableOverridesPayload() else json.decodeFromString<TimetableOverridesPayload>(entity.json)
+    }
+    suspend fun portableCourseSnapshot(): BackupCourseSnapshot = database.withTransaction {
+        val scope = backupScope()
+        val courses = PortableCourseOps.export(backupOverrides(scope.studentId),scope.semester)
+        require(backupScope() == scope) { "账号或学期已变化，请重新打开备份" }
+        BackupCourseSnapshot(scope, courses)
+    }
+    suspend fun importPortableCourses(file: PortableBackup.File, expected: BackupScope): PortableBackup.Plan = database.withTransaction {
+        require(backupScope() == expected) { "账号或学期已变化，请重新打开备份" }
+        val current = backupOverrides(expected.studentId)
+        val (next,plan) = PortableCourseOps.merge(file,expected.semester,current,System.currentTimeMillis())
+        if (plan.added.isNotEmpty()) {
+            require(backupScope() == expected) { "账号或学期已变化，请重新打开备份" }
+            saveTimetableOverrides(expected.studentId,next)
+        }
+        plan
     }
 
     suspend fun getTimetableOverridesSnapshot(studentId: String): TimetableOverridesPayload {

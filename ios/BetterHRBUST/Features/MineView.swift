@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MineView: View {
     @EnvironmentObject var app: AppState
@@ -6,6 +7,7 @@ struct MineView: View {
 
     @State private var showLogout = false
     @State private var showClearCache = false
+    @State private var showPortableBackup = false
     @State private var showATrust = false
     @State private var showAISettings = false
     @State private var showUpdateDialog = false
@@ -151,6 +153,10 @@ struct MineView: View {
 
             // 5. Account & Data
             Section("账号与数据") {
+                toolRow("本地备份", subtitle: "迁移手动课程和外观", icon: "archivebox", tint: AppTheme.brand) {
+                    showPortableBackup = true
+                }
+
                 Button {
                     showClearCache = true
                 } label: {
@@ -266,6 +272,9 @@ struct MineView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将清理本机保存的课表、成绩、考试和通知缓存。")
+        }
+        .sheet(isPresented: $showPortableBackup) {
+            PortableBackupSheet()
         }
         .sheet(isPresented: $showATrust) {
             ATrustSettingsSheet()
@@ -454,5 +463,130 @@ struct UpdateSheet: View {
         }
         .presentationDetents([.medium, .large])
         .adaptiveSheetSizing(.form)
+    }
+}
+
+private struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(data: Data = Data()) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents, data.count <= PortableBackup.maxBytes else { throw PortableBackup.Invalid.size }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
+
+private struct PortableBackupSheet: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.dismiss) var dismiss
+    @State private var includeCourses = false
+    @State private var includeAppearance = false
+    @State private var exporting = false
+    @State private var importing = false
+    @State private var document = BackupDocument()
+    @State private var backup: PortableBackup.File?
+    @State private var preview: PortableBackup.Plan?
+    @State private var expected: TimetableAcademicScope?
+    @State private var message = ""
+    @State private var previewError = ""
+
+    private func snapshot() throws -> (TimetableAcademicScope, String, [PortableBackup.Course]) {
+        guard let scope = app.timetableEditingScope,
+              let semester = SchoolCalendar.normalizeSemesterId(year: scope.year, term: scope.term) else {
+            throw PortableBackup.Invalid.term
+        }
+        let courses = try PortableBackup.courseRows(app.overrides.customCourses, teachingWeeks: app.semesterTotalWeeks)
+        return (scope, semester, courses)
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("本学期手动课程", isOn: $includeCourses).disabled(app.timetableEditingScope == nil)
+                    if app.timetableEditingScope == nil { Text("同步完整课表后可选").font(.caption).foregroundStyle(.secondary) }
+                    Toggle("外观模式", isOn: $includeAppearance)
+                    Button("导出所选内容") {
+                        do {
+                            let current = try includeCourses ? snapshot() : nil
+                            document = BackupDocument(data: try PortableBackup.encode(.init(
+                                semester: current?.1, courses: current?.2, appearance: includeAppearance ? app.appearance.rawValue : nil)))
+                            exporting = true
+                        } catch { message = error.localizedDescription }
+                    }.disabled(!includeCourses && !includeAppearance).frame(minHeight: 44)
+                } header: {Text("选择备份内容")} footer: {
+                    Text("文件只存入你选择的位置，不包含教务账号、密码、AI Key 或成绩。手动课程的地点、教师、备注会记录在明文 JSON 中。")
+                }
+                Section {
+                    Button("读取备份文件") { importing = true }.frame(minHeight: 44)
+                    if let backup {
+                        if let courses = backup.courses {
+                            Text("学期 \(backup.semester ?? "") · \(courses.count) 项手动课程")
+                            if let preview {
+                                Text("新增 \(preview.added.count) 项，跳过重复 \(preview.duplicates) 项。现有课程不删除。").font(.subheadline)
+                                Button("恢复手动课程") { restoreCourses(backup) }
+                                    .disabled(preview.added.isEmpty || expected != app.timetableEditingScope).frame(minHeight: 44)
+                            } else { Text(previewError).foregroundStyle(.red).font(.subheadline) }
+                        }
+                        if let mode = backup.appearance, let appearance = AppearanceMode(rawValue: mode) {
+                            Text("外观：\(appearance.title)")
+                            Button("应用此外观") {
+                                app.appearance = appearance
+                                app.persistPreferences()
+                                message = "外观已恢复。"
+                            }.frame(minHeight: 44)
+                        }
+                        Button("取消预览", role: .cancel) { self.backup = nil; preview = nil; expected = nil }
+                    }
+                } header: {Text("从文件恢复")}
+                if !message.isEmpty { Section {Text(message).font(.footnote).foregroundStyle(.secondary)} }
+            }
+            .navigationTitle("本地备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+            .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "BetterHRBUST-local-backup") {
+                switch $0 {
+                case .success: message = "备份文件已保存。"
+                case .failure(let error): message = error.localizedDescription
+                }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+                backup = nil; preview = nil; expected = nil; previewError = ""; message = ""
+                do {
+                    let url = try result.get()
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer {try? handle.close()}
+                    let data = try handle.read(upToCount: PortableBackup.maxBytes+1) ?? Data()
+                    let file = try PortableBackup.decode(data)
+                    backup = file
+                    if file.courses != nil {
+                        do {
+                            let current = try snapshot()
+                            preview = try PortableBackup.plan(file,currentTerm: current.1,current: current.2)
+                            expected = current.0
+                        } catch {previewError = error.localizedDescription}
+                    }
+                } catch { message = "无法读取备份：" + error.localizedDescription }
+            }
+        }
+    }
+    private func restoreCourses(_ file: PortableBackup.File) {
+        do {
+            let current = try snapshot()
+            guard current.0 == expected else {throw PortableBackup.Invalid.term}
+            let plan = try PortableBackup.plan(file,currentTerm: current.1,current: current.2)
+            if !plan.added.isEmpty {
+                let new = plan.added.map(PortableBackup.makeEntry)
+                guard app.updateTimetableOverrides(expected: current.0, {$0.customCourses.append(contentsOf: new)}) else {
+                    message = app.lastError;return
+                }
+            }
+            message = "已恢复 \(plan.added.count) 项，跳过重复 \(plan.duplicates) 项。"
+            let updated = try snapshot()
+            preview = try PortableBackup.plan(file,currentTerm: updated.1,current: updated.2)
+            expected = updated.0
+        } catch { message = error.localizedDescription }
     }
 }
