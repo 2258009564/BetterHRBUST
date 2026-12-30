@@ -130,6 +130,16 @@ try {
   assert.equal(await summary.count(),0);
   await page.evaluate(()=>flow.room('X202'));await sync();
   assert.equal(await summary.count(),1);
+  const knownJournal=await page.evaluate(()=>localStorage.getItem('better_hrbust_cache_official_changes_v1'));
+  await page.evaluate(async()=>{
+    const {saveAcademicBase}=await import('/src/services/academic/base.js');
+    saveAcademicBase('https://fixture.invalid/academic/');flow.room('Y201');
+  });
+  assert.equal(await summary.count(),0);
+  await sync();
+  assert.equal(await page.evaluate(()=>localStorage.getItem('better_hrbust_cache_official_changes_v1')),knownJournal);
+  await page.evaluate(async()=>{const {resetAcademicBase}=await import('/src/services/academic/base.js');resetAcademicBase();});
+  assert.equal(await summary.count(),1);
   await page.evaluate(()=>{flow.switchAccount();flow.room('Y102');}); await sync();
   assert.equal(await summary.count(),0);
   assert.deepEqual(errors,[]);

@@ -338,7 +338,7 @@ async function login({ username, password, captcha, remember = true }) {
     const ctx = await academicApi.getStudentContext();
     if (generation !== authGeneration) throw new Error('登录请求已失效，请重新登录');
     if (!ctx.studentId) throw new Error('教务未返回学生标识，请重试');
-    clearRegisteredDataCaches({ preserveOfficialSchedule:
+    clearRegisteredDataCaches({ preserveTimetableOverrides: true, preserveOfficialSchedule:
       String(userProfile.studentNumber || '').trim() === username &&
       studentId.value === ctx.studentId
     });
