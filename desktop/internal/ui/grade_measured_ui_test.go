@@ -47,7 +47,7 @@ func TestMeasuredGradeVisualStates(t *testing.T) {
 						t.Fatalf("real zero hidden: %v", tester.Texts())
 					}
 				} else {
-					if tester.HasText("0.00") || !tester.HasText("全部通过：待出分") || !tester.HasText("已出分 0 / 1 门必修课") || !tester.HasText("暂无可绘制的学期绩点数据") || !tester.HasText("暂无可统计的分数") {
+					if tester.HasText("0.00") || !tester.HasText("规则待确认") || !tester.HasText("已出分 0 / 1 门必修课") || !tester.HasText("暂无可绘制的学期绩点数据") || !tester.HasText("暂无可统计的分数") {
 						t.Fatalf("pending presented as zero: %v", tester.Texts())
 					}
 				}
