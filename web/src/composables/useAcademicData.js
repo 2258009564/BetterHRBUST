@@ -8,6 +8,7 @@
  * 4. 手动刷新时若会话已失效，则要求用户重新登录（交由 useSession 的节流判定处理）。
  */
 
+import { portableTerm, planCourseImport } from '@/utils/portableBackup.js';
 import { semesterOn } from '@/utils/schoolCalendar.js';
 import { termScope, getOverlayScope, recordForScope, visibleOverrides, replaceScopedOverride, removeScopedOverride, legacyOverrideOwner, pendingLegacyOverrides, adoptOneLegacyOverride } from '@/utils/termScopedOverrides.js';
 import { ref, reactive, computed } from 'vue';
@@ -20,9 +21,9 @@ import { splitCourseCellFields } from '@/utils/courseCell.js';
 import {
   normalizeCancelledCourse,
   normalizeCustomCourse,
-  normalizeTimetableReschedule
+  normalizeTimetableReschedule, resolveCustomCourseSchedule
 } from '@/utils/timetableOverrides.js';
-import { storageGetItem, storageSetItem, storageRemoveItem } from '@/services/storage.js';
+import { storageGetItem, storageSetItem, storageRemoveItem, storageGetItemStrict, storageSetItemChecked } from '@/services/storage.js';
 
 const CACHE_KEYS = {
   meta: 'better_hrbust_cache_sync_meta',
@@ -154,7 +155,15 @@ function loadCache() {
     : [];
   const rawCustomCourses = readJson(CACHE_KEYS.timetableCustomCourses, []);
   savedCustomCourses.value = Array.isArray(rawCustomCourses)
-    ? rawCustomCourses.filter(Boolean).map(raw=>recordForScope(raw,normalizeCustomCourse))
+    ? rawCustomCourses.filter(Boolean).map(raw=>{
+      const record=recordForScope(raw,normalizeCustomCourse);
+      if(typeof raw.id==='string'&&raw.id.startsWith('custom-backup-')) {
+        for(const field of ['courseName','location','teacher','note']) {
+          if(typeof raw[field]==='string')record[field]=raw[field];
+        }
+      }
+      return record;
+    })
     : [];
   const rawCancelled = readJson(CACHE_KEYS.timetableCancelledCourses, []);
   savedCancelled.value = Array.isArray(rawCancelled)
@@ -532,6 +541,43 @@ function upsertCustomCourse(raw) {
   return record;
 }
 const removeCustomCourse = id=>removeScoped('custom',id);
+function toPortableCourse(record) {
+  const schedule=resolveCustomCourseSchedule(record);
+  return {name:record.courseName,category:record.category,week:record.week,day:record.day,
+    start:schedule.startTime,end:schedule.endTime,location:record.location,teacher:record.teacher,note:record.note};
+}
+function portableCourseSnapshot() {
+  const scope=localOverlayScope.value;
+  const semester=portableTerm(scope);
+  if(!semester) throw Error('请先同步完整课表，确认当前学期');
+  const raw=storageGetItemStrict(CACHE_KEYS.timetableCustomCourses);
+  const records=raw===null ? [] : JSON.parse(raw);
+  if(!Array.isArray(records)) throw Error('本地自定义课程缓存无效');
+  return {scope,semester,records,courses:visibleOverrides(records,scope).map(toPortableCourse)};
+}
+function previewPortableCourses(file) {
+  const {scope,semester,courses}=portableCourseSnapshot();
+  return {scope,semester,courses,...planCourseImport(file,semester,courses)};
+}
+function importPortableCourses(file,expectedScope) {
+  const snapshot=portableCourseSnapshot();
+  if(!expectedScope || snapshot.scope!==expectedScope)throw Error('账号或学期已变化，请重新打开备份');
+  const plan=planCourseImport(file,snapshot.semester,snapshot.courses);
+  if(!plan.added.length)return plan;
+  const now=Date.now();
+  const imported=plan.added.map(c=>({
+    id:'custom-backup-'+(globalThis.crypto?.randomUUID?.() || Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')),
+    academicScope:snapshot.scope,kind:'custom',category:c.category,courseName:c.name,location:c.location,teacher:c.teacher,
+    week:c.week,day:c.day,timeMode:'custom',slotType:'combine',slotPeriod:1,slotSpan:1,
+    startTime:c.start,endTime:c.end,note:c.note,createdAt:now,updatedAt:now
+  }));
+  const next=[...snapshot.records,...imported];
+  storageSetItemChecked(CACHE_KEYS.timetableCustomCourses,JSON.stringify(next));
+  savedCustomCourses.value=next;
+  registerCourseColors(timetableCustomCourses.value);
+  return plan;
+}
+
 function addTimetableCancelledCourse(raw) {
   const record=normalizeCancelledCourse(raw);
   const exists=timetableCancelledCourses.value.find(item=>
@@ -610,6 +656,7 @@ export function useAcademicData() {
     removeTimetableReschedule,
     upsertCustomCourse,
     removeCustomCourse,
+    portableCourseSnapshot, previewPortableCourses, importPortableCourses,
     addTimetableCancelledCourse,
     removeTimetableCancelledCourse,
     clearDataCache

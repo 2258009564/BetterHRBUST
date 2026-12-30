@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/Glassous/BetterHRBUST/core/about"
+	"github.com/Glassous/BetterHRBUST/core/backup"
 	"github.com/Glassous/BetterHRBUST/core/campus"
 	"github.com/Glassous/BetterHRBUST/core/config"
 	"github.com/Glassous/BetterHRBUST/tui/internal/ui"
@@ -77,6 +78,12 @@ type Settings struct {
 	contribReqID     int
 	contribCursor    int
 	savedCustomBase  string
+	backupMode       int
+	backupFile       *backup.File
+	backupScope      string
+	backupAdded      int
+	backupDuplicates int
+	backupError      string
 }
 
 // NewSettings 构造设置页。
@@ -116,6 +123,23 @@ func (s *Settings) buildRows() []settingRow {
 			},
 			hint: "也可以随时按 ctrl+t 切换",
 		},
+		{label: "备份内容", kind: settingCycle, value: func(config.Config) string {
+			return []string{"本学期手动课程", "外观模式", "手动课程与外观"}[s.backupMode]
+		}, hint: "按 Enter 切换；仅迁移本机选中的内容"},
+		{label: "导出备份文件", kind: settingText, value: func(config.Config) string { return "输入保存路径" }, hint: "创建明文 JSON，含手动填写的地点、教师、备注；不包含密码、AI Key 或成绩"},
+		{label: "读取备份文件", kind: settingText, value: func(config.Config) string {
+			if s.backupFile == nil {
+				return "输入 JSON 路径"
+			}
+			return "已读取，选择下方恢复项"
+		}, hint: "先查看学期和新增/重复数量，不立即写入"},
+		{label: "恢复手动课程", kind: settingConfirm, value: func(config.Config) string { return s.backupCourseStatus() }, hint: "恢复仅追加新记录，不删除现有课程"},
+		{label: "应用备份外观", kind: settingConfirm, value: func(config.Config) string {
+			if s.backupFile == nil || s.backupFile.Appearance == nil {
+				return "无待恢复外观"
+			}
+			return *s.backupFile.Appearance
+		}, hint: "单独确认应用外观"},
 		{
 			label: "ASCII 边框", kind: settingToggle,
 			value: func(c config.Config) string { return onOff(c.UI.ASCII) },
@@ -363,6 +387,15 @@ func (s *Settings) activate() (ui.Screen, tea.Cmd) {
 	}
 	row := s.rows[s.win.Cursor]
 	current := s.deps.Config
+	switch row.label {
+	case "备份内容":
+		s.backupMode = (s.backupMode + 1) % 3
+		return s, nil
+	case "恢复手动课程":
+		return s, s.confirmPortableCourses()
+	case "应用备份外观":
+		return s, s.confirmPortableAppearance()
+	}
 
 	switch row.kind {
 	case settingInfo:
@@ -377,6 +410,10 @@ func (s *Settings) activate() (ui.Screen, tea.Cmd) {
 	case settingText:
 		s.edit.Open(row.label)
 		switch row.label {
+		case "导出备份文件":
+			s.edit.text = "BetterHRBUST-local-backup.json"
+		case "读取备份文件":
+			s.edit.text = ""
 		case "模型":
 			s.edit.text = current.LLM.Model
 		case "教务地址":
@@ -468,6 +505,10 @@ func (s *Settings) confirmResetAcademicBase(current config.Config) tea.Cmd {
 func (s *Settings) commitText(label, value string) tea.Cmd {
 	updated := s.deps.Config
 	switch label {
+	case "导出备份文件":
+		return s.exportPortableBackup(value)
+	case "读取备份文件":
+		return s.readPortableBackup(value)
 	case "接口地址":
 		updated.LLM.BaseURL = value
 	case "模型":

@@ -76,3 +76,16 @@ export function planCourseImport(backup, currentTerm, current) {
   }
   return {added,duplicates};
 }
+
+// Internal scope includes account identifiers; derive only its academic term for the file.
+export function portableTerm(scope) {
+  try {
+    const parts = JSON.parse(scope);
+    if (!Array.isArray(parts) || parts.length !== 4 || !parts.every(v=>typeof v==='string' && v.trim())) return '';
+    if(!/^[0-9]+$/.test(parts[2])) return '';
+    let year=Number(parts[2]);
+    if(year>=1 && year<=199) year+=1980;
+    const result=String(year)+'-'+parts[3];
+    return term(result) ? result : '';
+  }catch{return '';}
+}

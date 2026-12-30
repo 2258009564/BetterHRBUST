@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue';
-import { storageGetItem, storageRemoveItem, storageSetItem } from '@/services/storage.js';
+import { storageGetItem, storageRemoveItem, storageSetItem, storageSetItemChecked, storageRemoveItemChecked } from '@/services/storage.js';
 
 const THEME_KEY = 'better_hrbust_theme';
 
@@ -118,8 +118,15 @@ export function useTheme() {
     return currentTheme.value === 'dark';
   });
 
-  function setTheme(theme) {
+  function setTheme(theme, { verified = false } = {}) {
     const normalized = normalizeTheme(theme);
+    if (verified) {
+      if (normalized === 'system') storageRemoveItemChecked(THEME_KEY);
+      else storageSetItemChecked(THEME_KEY, normalized);
+      currentTheme.value = normalized;
+      applyTheme(normalized);
+      return;
+    }
     currentTheme.value = normalized;
     if (normalized === 'system') {
       storageRemoveItem(THEME_KEY);
