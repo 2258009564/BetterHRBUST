@@ -8,10 +8,14 @@
  * 4. 手动刷新时若会话已失效，则要求用户重新登录（交由 useSession 的节流判定处理）。
  */
 
+import { semesterOn } from '@/utils/schoolCalendar.js';
+import { termScope, getOverlayScope, recordForScope, visibleOverrides, replaceScopedOverride, removeScopedOverride, legacyOverrideOwner, pendingLegacyOverrides, adoptOneLegacyOverride } from '@/utils/termScopedOverrides.js';
 import { ref, reactive, computed } from 'vue';
 import { academicApi } from '@/services/academic/api.js';
+import { OFFICIAL_ACADEMIC_BASE, isATrustBase, ACADEMIC_BASE_KEY, subscribeAcademicBase } from '@/services/academic/base.js';
 import { useSession } from '@/composables/useSession.js';
 import { registerDataCacheCleaner, clearRegisteredDataCaches } from '@/composables/dataCacheBridge.js';
+import { verifiedOfficialScope, schoolDateKey, officialJournalRevision, advanceOfficialJournal, diffOfficialRows, usableJournal, localScheduleNotes } from '@/utils/officialScheduleChanges.js';
 import { registerCourseColors } from '@/utils/courseColors.js';
 import { splitCourseCellFields } from '@/utils/courseCell.js';
 import {
@@ -28,9 +32,12 @@ const CACHE_KEYS = {
   plan: 'better_hrbust_cache_program_plan',
   timetableCombine: 'better_hrbust_cache_timetable',
   timetableBase: 'better_hrbust_cache_timetable_base',
+  officialChanges: 'better_hrbust_cache_official_changes_v1',
   timetableReschedules: 'better_hrbust_cache_timetable_reschedules',
   timetableCustomCourses: 'better_hrbust_cache_timetable_custom',
   timetableCancelledCourses: 'better_hrbust_cache_timetable_cancelled',
+  overlayTerm: 'better_hrbust_cache_timetable_overlay_term',
+  legacyOverrideOwner: 'better_hrbust_cache_override_legacy_owner',
   exams: 'better_hrbust_cache_exams',
   notices: 'better_hrbust_cache_notices',
   noticeWeeks: 'better_hrbust_cache_notices_weeks',
@@ -95,9 +102,55 @@ const yearOptions = ref([]);
 const plan = ref({ groups: [] });
 const timetableCombine = ref({ cells: [], unarranged: [] });
 const timetableBase = ref({ cells: [], unarranged: [] });
-const timetableReschedules = ref([]);
-const timetableCustomCourses = ref([]);
-const timetableCancelledCourses = ref([]);
+const officialJournal = ref(null);
+const officialDate = ref(schoolDateKey());
+const officialChangesReadError = ref('');
+const officialJournalBase = ref(storageGetItem(ACADEMIC_BASE_KEY) || '');
+let officialRealmGeneration = 0;
+subscribeAcademicBase(({base}) => {
+  if (base !== officialJournalBase.value) {
+    officialJournalBase.value = base;
+    ++officialRealmGeneration;
+  }
+});
+function officialJournalSource() {
+  const base = officialJournalBase.value;
+  return !base || base === OFFICIAL_ACADEMIC_BASE || isATrustBase(base);
+}
+function refreshOfficialScheduleClock() {
+  officialDate.value = schoolDateKey();
+}
+function officialCalendarLabel() {
+  return semesterOn(new Date(officialDate.value + 'T12:00:00'))?.label || '';
+}
+function persistOfficialJournal(journal) {
+  try {
+    const value = JSON.stringify(journal);
+    storageSetItem(CACHE_KEYS.officialChanges, value);
+    if (storageGetItem(CACHE_KEYS.officialChanges) !== value) return false;
+    officialJournal.value = journal;
+    return true;
+  } catch {
+    return false;
+  }
+}
+const savedReschedules = ref([]);
+const savedCustomCourses = ref([]);
+const savedCancelled = ref([]);
+const verifiedOverlayTerm = ref(null);
+const legacyOwner = ref('');
+function officialLegacySource() {
+  const base = storageGetItem(ACADEMIC_BASE_KEY) || '';
+  return !base || base===OFFICIAL_ACADEMIC_BASE || isATrustBase(base);
+}
+const localOverlayScope = computed(() => {
+  const { studentNumber, studentId, currentSemester } = useSession();
+  return getOverlayScope(verifiedOverlayTerm.value, studentNumber.value, studentId.value,
+    currentSemester.yearId,currentSemester.termId,semesterOn()?.label,todayKey());
+});
+const timetableReschedules = computed(() => visibleOverrides(savedReschedules.value,localOverlayScope.value));
+const timetableCustomCourses = computed(() => visibleOverrides(savedCustomCourses.value,localOverlayScope.value));
+const timetableCancelledCourses = computed(() => visibleOverrides(savedCancelled.value,localOverlayScope.value));
 const exams = ref([]);
 const notices = ref([]);
 const currentCourses = ref([]);
@@ -117,17 +170,30 @@ function loadCache() {
   plan.value = readJson(CACHE_KEYS.plan, { groups: [] }) || { groups: [] };
   timetableCombine.value = normalizeTimetable(readJson(CACHE_KEYS.timetableCombine, { cells: [], unarranged: [] }));
   timetableBase.value = normalizeTimetable(readJson(CACHE_KEYS.timetableBase, { cells: [], unarranged: [] }));
+  officialJournal.value = readJson(CACHE_KEYS.officialChanges, null);
+  verifiedOverlayTerm.value = readJson(CACHE_KEYS.overlayTerm,null);
+  const ownerRaw = storageGetItem(CACHE_KEYS.legacyOverrideOwner);
+  if (ownerRaw === null || ownerRaw === undefined) {
+    const cachedProfile = readJson('better_hrbust_cached_profile',null);
+    // A custom source can reuse an ID; only a known original school profile can claim legacy records.
+    legacyOwner.value = officialLegacySource()
+      ? legacyOverrideOwner(cachedProfile?.studentNumber,cachedProfile?.internalId) : '';
+    try {
+      storageSetItem(CACHE_KEYS.legacyOverrideOwner,legacyOwner.value);
+      if (storageGetItem(CACHE_KEYS.legacyOverrideOwner)!==legacyOwner.value) legacyOwner.value='';
+    } catch { legacyOwner.value=''; }
+  } else { legacyOwner.value = ownerRaw; }
   const rawReschedules = readJson(CACHE_KEYS.timetableReschedules, []);
-  timetableReschedules.value = Array.isArray(rawReschedules)
-    ? rawReschedules.filter(Boolean).map(normalizeTimetableReschedule)
+  savedReschedules.value = Array.isArray(rawReschedules)
+    ? rawReschedules.filter(Boolean).map(raw=>recordForScope(raw,normalizeTimetableReschedule))
     : [];
   const rawCustomCourses = readJson(CACHE_KEYS.timetableCustomCourses, []);
-  timetableCustomCourses.value = Array.isArray(rawCustomCourses)
-    ? rawCustomCourses.filter(Boolean).map(normalizeCustomCourse)
+  savedCustomCourses.value = Array.isArray(rawCustomCourses)
+    ? rawCustomCourses.filter(Boolean).map(raw=>recordForScope(raw,normalizeCustomCourse))
     : [];
   const rawCancelled = readJson(CACHE_KEYS.timetableCancelledCourses, []);
-  timetableCancelledCourses.value = Array.isArray(rawCancelled)
-    ? rawCancelled.filter(Boolean).map(normalizeCancelledCourse)
+  savedCancelled.value = Array.isArray(rawCancelled)
+    ? rawCancelled.filter(Boolean).map(raw=>recordForScope(raw,normalizeCancelledCourse))
     : [];
   exams.value = readJson(CACHE_KEYS.exams, []);
   notices.value = sanitizeNotices(readJson(CACHE_KEYS.notices, []));
@@ -143,10 +209,46 @@ function loadCache() {
   // 为缓存中的全部课程注册色相槽位：保证每门课颜色唯一，且课表/概览等页面取色一致
   registerCourseColors(timetableCombine.value.cells);
   registerCourseColors(timetableBase.value.cells);
-  registerCourseColors(timetableCustomCourses.value);
+  registerCourseColors(savedCustomCourses.value);
 }
 
 loadCache();
+
+// Only expose a verified current scope; never show the last student's or last term's changes.
+const currentJournal = computed(() => {
+  const { studentId, studentNumber, currentSemester } = useSession();
+  const journal = officialJournal.value;
+  if (!usableJournal(journal) || !officialJournalSource()) return null;
+  const label = officialCalendarLabel();
+  const samePeriod = label ? journal.calendarLabel === label : journal.date === officialDate.value;
+  if (!samePeriod) return null;
+  const scope = verifiedOfficialScope(studentNumber.value, studentId.value, currentSemester.yearId, currentSemester.termId, label);
+  if (scope) return journal.scope === scope ? journal : null;
+  return !currentSemester.yearId && !currentSemester.termId &&
+    journal.account === studentNumber.value && journal.sid === studentId.value ? journal : null;
+});
+const officialChanges = computed(() => {
+  const journal = currentJournal.value;
+  return journal ? diffOfficialRows(journal.reference, journal.latest).map(change => ({
+    ...change, notes: localScheduleNotes(change, timetableReschedules.value, timetableCancelledCourses.value)
+  })) : [];
+});
+const officialChangesRead = computed(() => !!currentJournal.value?.read);
+const officialChangesRevision = computed(() => officialJournalRevision(currentJournal.value));
+function setChangesRead(read, revision) {
+  refreshOfficialScheduleClock();
+  const journal = currentJournal.value;
+  if (!journal || revision !== officialJournalRevision(journal)) {
+    officialChangesReadError.value = '课表变更已有更新，请重新查看后确认';
+    return false;
+  }
+  if (!persistOfficialJournal({ ...journal, read: !!read })) {
+    officialChangesReadError.value = '已读状态未保存，请重试';
+    return false;
+  }
+  officialChangesReadError.value = '';
+  return true;
+}
 
 function persistMeta() {
   writeJson(CACHE_KEYS.meta, {
@@ -203,6 +305,7 @@ async function syncAll({ markManual = false } = {}) {
   const generation = cacheGeneration;
   const account = studentNumber.value;
   const expectedStudentId = studentId.value;
+  const journalRealm = officialRealmGeneration;
   const isCurrent = () => generation === cacheGeneration && account === studentNumber.value && isLoggedIn.value;
 
   let expired = false;
@@ -233,13 +336,15 @@ async function syncAll({ markManual = false } = {}) {
     if (String(profile.studentNumber || '').trim() !== account) return accountChanged();
 
     // 先取上下文：内部学生 ID 与当前学年学期是课表请求的必要参数
+    let verifiedSid = '';
     let yearId = '';
     let termId = '';
     try {
       const ctx = await academicApi.getStudentContext();
       if (!isCurrent()) return { success: false, expired: false, message: '账号已切换，旧同步结果已丢弃' };
       if (expectedStudentId && ctx.studentId && ctx.studentId !== expectedStudentId) return accountChanged();
-      if (ctx.studentId) studentId.value = ctx.studentId;
+      verifiedSid = ctx.studentId || '';
+      if (verifiedSid) studentId.value = verifiedSid;
       yearId = ctx.year || '';
       termId = ctx.term || '';
       if (ctx.courses) {
@@ -330,12 +435,14 @@ async function syncAll({ markManual = false } = {}) {
     ];
 
     // 课表：大节 (COMBINE) 与小节 (BASE) 各缓存一份，供课表页切换视图时离线使用
+    let combineResponse, baseResponse;
     if (sid && yearId && termId) {
       tasks.push(
         run(
           '课表(大节)',
           () => academicApi.getTimetable({ studentId: sid, yearId, termId, sectionType: 'COMBINE' }),
           res => {
+            combineResponse = res;
             timetableCombine.value = { cells: res.cells || [], unarranged: res.unarranged || [] };
             registerCourseColors(timetableCombine.value.cells);
             writeJson(CACHE_KEYS.timetableCombine, timetableCombine.value);
@@ -347,6 +454,7 @@ async function syncAll({ markManual = false } = {}) {
           '课表(小节)',
           () => academicApi.getTimetable({ studentId: sid, yearId, termId, sectionType: 'BASE' }),
           res => {
+            baseResponse = res;
             timetableBase.value = { cells: res.cells || [], unarranged: res.unarranged || [] };
             registerCourseColors(timetableBase.value.cells);
             writeJson(CACHE_KEYS.timetableBase, timetableBase.value);
@@ -355,7 +463,7 @@ async function syncAll({ markManual = false } = {}) {
       );
     }
 
-    await Promise.allSettled(tasks);
+    const outcomes = await Promise.allSettled(tasks);
     if (!isCurrent()) return { success: false, expired: false, message: '账号已切换，旧同步结果已丢弃' };
 
     if (expired) {
@@ -376,12 +484,37 @@ async function syncAll({ markManual = false } = {}) {
     }
 
     for (const apply of applyResults) apply();
+    if (officialJournalSource() && journalRealm === officialRealmGeneration && !failures.length && verifiedSid && combineResponse?.completeGrid && baseResponse?.completeGrid &&
+        Array.isArray(combineResponse.cells) && Array.isArray(baseResponse.cells) &&
+        Boolean(combineResponse.cells.length) === Boolean(baseResponse.cells.length)) {
+      refreshOfficialScheduleClock();
+      const label = officialCalendarLabel();
+      const scope = verifiedOfficialScope(account, verifiedSid, yearId, termId, label);
+      const journal = advanceOfficialJournal(officialJournal.value, scope, combineResponse.cells);
+      if (scope && usableJournal(journal)) {
+        // An unchanged successful pair must also establish today's date outside a known calendar.
+        const next = {...journal, account, sid:verifiedSid, calendarLabel:label, date:officialDate.value};
+        if (JSON.stringify(next) !== JSON.stringify(officialJournal.value)) {
+          if (persistOfficialJournal(next)) officialChangesReadError.value = '';
+          else officialChangesReadError.value = '课表变更记录未保存，下次同步可重试';
+        }
+      }
+    }
 
     syncMeta.lastSyncAt = Date.now();
     syncMeta.lastSyncDate = todayKey();
     syncMeta.lastError = failures.join('；');
     syncError.value = syncMeta.lastError;
     persistMeta();
+
+    if (verifiedSid && yearId && termId && outcomes.length === 6 &&
+        outcomes.slice(-2).every(r=>r.status==='fulfilled' && r.value===true)) {
+      verifiedOverlayTerm.value = {
+        scope:termScope(account,verifiedSid,yearId,termId), account,sid:verifiedSid,
+        calendarLabel:semesterOn()?.label || '', date:todayKey()
+      };
+      writeJson(CACHE_KEYS.overlayTerm,verifiedOverlayTerm.value);
+    }
 
     return {
       success: failures.length === 0,
@@ -444,92 +577,73 @@ async function loadNoticesForWeek(week) {
   }
 }
 
-function persistReschedules() {
-  writeJson(CACHE_KEYS.timetableReschedules, timetableReschedules.value);
+const overlayStores = {
+  move:[savedReschedules,CACHE_KEYS.timetableReschedules,normalizeTimetableReschedule],
+  custom:[savedCustomCourses,CACHE_KEYS.timetableCustomCourses,normalizeCustomCourse],
+  cancel:[savedCancelled,CACHE_KEYS.timetableCancelledCourses,normalizeCancelledCourse]
+};
+const legacyOverrides = computed(()=>!officialLegacySource()?[]:Object.entries(overlayStores).flatMap(([kind,[records]])=>
+  pendingLegacyOverrides(records.value,localOverlayScope.value,legacyOwner.value).map(record=>({kind,record}))));
+function adoptLegacyOverride(kind,id) {
+  const store = overlayStores[kind];
+  const scope = localOverlayScope.value;
+  if (!scope || !store || !officialLegacySource()) return false;
+  const [records,key] = store;
+  const next = adoptOneLegacyOverride(records.value,id,scope,legacyOwner.value);
+  if (!next) return false;
+  try { storageSetItem(key,JSON.stringify(next)); }
+  catch { return false; }
+  if (storageGetItem(key)!==JSON.stringify(next)) return false;
+  records.value = next;
+  return true;
 }
 
-function persistCustomCourses() {
-  writeJson(CACHE_KEYS.timetableCustomCourses, timetableCustomCourses.value);
-}
-
-function persistCancelledCourses() {
-  writeJson(CACHE_KEYS.timetableCancelledCourses, timetableCancelledCourses.value);
-}
-
-/** 新增或更新一条单周临时调课记录 */
-function upsertTimetableReschedule(raw) {
-  const record = normalizeTimetableReschedule(raw);
-  const idx = timetableReschedules.value.findIndex(item => item.id === record.id);
-  if (idx >= 0) {
-    const next = [...timetableReschedules.value];
-    next[idx] = { ...record, createdAt: timetableReschedules.value[idx].createdAt || record.createdAt };
-    timetableReschedules.value = next;
-  } else {
-    timetableReschedules.value = [...timetableReschedules.value, record];
-  }
-  persistReschedules();
+function upsertScoped(kind, raw) {
+  const [records,key,normalize] = overlayStores[kind];
+  const scope=localOverlayScope.value;
+  if (!scope) return null;
+  const record=normalize(raw);
+  records.value=replaceScopedOverride(records.value,record,scope);
+  writeJson(key,records.value);
   return record;
 }
-
-/** 还原（移除）一条单周临时调课记录 */
-function removeTimetableReschedule(id) {
-  if (!id) return;
-  timetableReschedules.value = timetableReschedules.value.filter(item => item.id !== id);
-  persistReschedules();
+function removeScoped(kind,id) {
+  const scope=localOverlayScope.value;
+  if (!scope || !id) return false;
+  const [records,key]=overlayStores[kind];
+  records.value=removeScopedOverride(records.value,id,scope);
+  writeJson(key,records.value);
+  return true;
 }
-
-/** 新增或更新一条手动实验/自定义课程 */
+const upsertTimetableReschedule = raw=>upsertScoped('move',raw);
+const removeTimetableReschedule = id=>removeScoped('move',id);
 function upsertCustomCourse(raw) {
-  const record = normalizeCustomCourse(raw);
-  const idx = timetableCustomCourses.value.findIndex(item => item.id === record.id);
-  if (idx >= 0) {
-    const next = [...timetableCustomCourses.value];
-    next[idx] = { ...record, createdAt: timetableCustomCourses.value[idx].createdAt || record.createdAt };
-    timetableCustomCourses.value = next;
-  } else {
-    timetableCustomCourses.value = [...timetableCustomCourses.value, record];
-  }
-  registerCourseColors(timetableCustomCourses.value);
-  persistCustomCourses();
+  const record=upsertScoped('custom',raw);
+  if (record) registerCourseColors(timetableCustomCourses.value);
   return record;
 }
-
-/** 删除一条手动实验/自定义课程 */
-function removeCustomCourse(id) {
-  if (!id) return;
-  timetableCustomCourses.value = timetableCustomCourses.value.filter(item => item.id !== id);
-  persistCustomCourses();
-}
-
-/** 新增一条停课/取消排课记录 */
+const removeCustomCourse = id=>removeScoped('custom',id);
 function addTimetableCancelledCourse(raw) {
-  const record = normalizeCancelledCourse(raw);
-  const exists = timetableCancelledCourses.value.some(
-    item =>
-      item.week === record.week &&
-      item.sourceMatch?.courseName === record.sourceMatch?.courseName &&
-      item.sourceMatch?.originDay === record.sourceMatch?.originDay &&
-      item.sourceMatch?.originCombineSection === record.sourceMatch?.originCombineSection
-  );
-  if (!exists) {
-    timetableCancelledCourses.value = [...timetableCancelledCourses.value, record];
-    persistCancelledCourses();
-  }
-  return record;
+  const record=normalizeCancelledCourse(raw);
+  const exists=timetableCancelledCourses.value.find(item=>
+    item.week===record.week &&
+    item.sourceMatch?.courseName===record.sourceMatch?.courseName &&
+    item.sourceMatch?.originDay===record.sourceMatch?.originDay &&
+    item.sourceMatch?.originCombineSection===record.sourceMatch?.originCombineSection);
+  return exists || upsertScoped('cancel',record);
 }
-
-/** 还原一条停课/取消排课记录 */
-function removeTimetableCancelledCourse(id) {
-  if (!id) return;
-  timetableCancelledCourses.value = timetableCancelledCourses.value.filter(item => item.id !== id);
-  persistCancelledCourses();
-}
+const removeTimetableCancelledCourse = id=>removeScoped('cancel',id);
 
 /** 清空全部本地数据缓存（退出登录 / 切换账号时调用） */
-function clearDataCache() {
+function clearDataCache({preserveOfficialSchedule=false,preserveTimetableOverrides=true}={}) {
   ++cacheGeneration;
+  if (!preserveOfficialSchedule) officialJournal.value = null;
+  officialChangesReadError.value = '';
   syncing.value = false;
+  const kept = preserveTimetableOverrides ? [...Object.values(overlayStores).map(([,key])=>key),CACHE_KEYS.legacyOverrideOwner] : [];
+  if (preserveOfficialSchedule) kept.push(CACHE_KEYS.officialChanges);
   Object.values(CACHE_KEYS).forEach(key => {
+    if (kept.includes(key)) return;
     try {
       storageRemoveItem(key);
     } catch {
@@ -541,9 +655,13 @@ function clearDataCache() {
   plan.value = { groups: [] };
   timetableCombine.value = { cells: [], unarranged: [] };
   timetableBase.value = { cells: [], unarranged: [] };
-  timetableReschedules.value = [];
-  timetableCustomCourses.value = [];
-  timetableCancelledCourses.value = [];
+  verifiedOverlayTerm.value = null;
+  if (!preserveTimetableOverrides) {
+    legacyOwner.value = '';
+    savedReschedules.value = [];
+    savedCustomCourses.value = [];
+    savedCancelled.value = [];
+  }
   exams.value = [];
   notices.value = [];
   currentCourses.value = [];
@@ -559,11 +677,13 @@ registerDataCacheCleaner(clearDataCache);
 export function useAcademicData() {
   return {
     // 数据态
+    officialChanges, officialChangesRead, officialChangesRevision, officialChangesReadError, setChangesRead, refreshOfficialScheduleClock,
     scores,
     yearOptions,
     plan,
     timetableCombine,
     timetableBase,
+    localOverlayScope, legacyOverrides, adoptLegacyOverride,
     timetableReschedules,
     timetableCustomCourses,
     timetableCancelledCourses,
