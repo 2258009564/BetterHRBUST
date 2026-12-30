@@ -222,6 +222,9 @@ struct ClassroomsView: View {
     @State private var onlyFree = false
     @State private var loading = false
     @State private var visibleLimit = 40
+    @State private var studyExpanded = false
+    @State private var studyMinimum = 45
+    @State private var studyBuffer = 15
 
     private var currentBuildingName: String {
         app.classroomOptions.buildings.first { $0.value == building }?.label ?? building
@@ -231,8 +234,15 @@ struct ClassroomsView: View {
         app.defaultBuildingId == building && app.defaultAreaId == area
     }
 
+    private var displayedRooms: [ClassroomRoom] {
+        app.classroomCoverageResponse(area:area,building:building,week:week,day:day)?.roomsForDay(
+            week:Int(week) ?? 0,day:Int(day) ?? 0,building:app.classroomOptions.buildings.first{$0.value==building}?.label) ?? []
+    }
+
+    private var unknownRoomCount: Int { displayedRooms.filter { $0.occupancyVerified != true }.count }
+
     private var filteredRooms: [ClassroomRoom] {
-        app.classroomRooms.filter { room in
+        displayedRooms.filter { room in
             let matchText = searchText.isEmpty
                 || room.name.localizedCaseInsensitiveContains(searchText)
                 || room.roomType.localizedCaseInsensitiveContains(searchText)
@@ -246,14 +256,14 @@ struct ClassroomsView: View {
 
     private var allDayFreeCount: Int {
         let d = Int(day) ?? 1
-        return app.classroomRooms.filter { room in
-            room.occupancy.filter { $0.day == d }.isEmpty
+        return displayedRooms.filter { room in
+            room.occupancyVerified == true && room.occupancy.filter { $0.day == d }.isEmpty
         }.count
     }
 
     private var studyableCount: Int {
         let d = Int(day) ?? 1
-        return app.classroomRooms.filter { room in
+        return displayedRooms.filter { room in
             !AcademicParsers.freeSlots(rooms: [room], day: d, minSpan: 2).isEmpty
         }.count
     }
@@ -282,6 +292,7 @@ struct ClassroomsView: View {
                             VStack(alignment: .leading, spacing: 14) {
                                 filterCard
                                 summaryBar
+                                studyCard
                                 freeSlotsCard
                             }
                             .padding(16)
@@ -293,6 +304,7 @@ struct ClassroomsView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             filterCard
                             summaryBar
+                            studyCard
                             matrixCard(showPeriodNumbers: horizontalSizeClass == .regular)
                             freeSlotsCard
                         }
@@ -317,16 +329,18 @@ struct ClassroomsView: View {
 
     @ViewBuilder
     private var summaryBar: some View {
-        if !app.classroomRooms.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    StatusPill(text: currentBuildingName, color: AppTheme.brand)
-                    StatusPill(text: "第 \(week) 周", color: .teal)
-                    StatusPill(text: TimetableLogic.dayNames[max(0, min(6, (Int(day) ?? 1) - 1))], color: .indigo)
-                    Text("共 \(app.classroomRooms.count) 间 · 整天无课 \(allDayFreeCount) · 可自习 \(studyableCount)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        if !displayedRooms.isEmpty {
+            VStack(alignment: .leading,spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        StatusPill(text: currentBuildingName, color: AppTheme.brand)
+                        StatusPill(text: "第 \(week) 周", color: .teal)
+                        StatusPill(text: TimetableLogic.dayNames[max(0, min(6, (Int(day) ?? 1) - 1))], color: .indigo)
+                    }
                 }
+                Text("共 \(displayedRooms.count) 间 · 整日无课 \(allDayFreeCount) · 可自习 \(studyableCount)" + (unknownRoomCount > 0 ? " · 数据未查 \(unknownRoomCount)" : ""))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 2)
         }
@@ -400,6 +414,79 @@ struct ClassroomsView: View {
         }
     }
 
+    private var studyCard: some View {
+        GlassCard(padding: 14) {
+            DisclosureGroup(isExpanded: $studyExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    let campus = app.classroomOptions.areas.first(where: { $0.value == area })?.label ?? "校区待定"
+                    Text("\(campus) · \(currentBuildingName) · 第\(week)周")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if loading || app.isSyncing {
+                        ProgressView("正在核对数据…")
+                    } else if app.studyPersonalSnapshot == nil {
+                        Text("先同步完整的个人课表与考试安排，再按实际空档推荐。").font(.subheadline)
+                        Button("刷新个人课表") { Task { await app.syncAll(manual: true) } }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else {
+                        Text("最低自习时长").font(.caption.weight(.medium))
+                        Picker("最低自习时长",selection:$studyMinimum) {
+                            ForEach([30,45,60,90],id:\.self){ value in Text("\(value)分").tag(value) }
+                        }.pickerStyle(.segmented)
+                        Text("前后各预留").font(.caption.weight(.medium))
+                        Picker("前后各预留",selection:$studyBuffer) {
+                            ForEach([0,10,15,25],id:\.self){ value in Text("\(value)分").tag(value) }
+                        }.pickerStyle(.segmented)
+                        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                            let result=StudyRecommendations.recommend(
+                                source:app.studyPersonalSnapshot,
+                                schedule:app.studyClassroomResponse(area:area,building:building,week:week,day:day),
+                                week:Int(week) ?? 0,day:Int(day) ?? 0,building:currentBuildingName,
+                                calendar:SchoolCalendar.load(),now:timeline.date,
+                                options:.init(buffer:studyBuffer,minMinutes:studyMinimum))
+                            VStack(alignment:.leading,spacing:8) {
+                                if !result.date.isEmpty {
+                                    Text(result.date+" · 按实际可开始时间排序").font(.caption).foregroundStyle(.secondary)
+                                }
+                                if !result.message.isEmpty {Text(result.message).font(.subheadline)}
+                                ForEach(result.recommendations) { rec in
+                                    Divider()
+                                    HStack(alignment:.firstTextBaseline){
+                                        Text(rec.room.name).font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Text("\(rec.window.duration) 分钟").font(.caption.weight(.medium)).foregroundStyle(AppTheme.brand)
+                                    }
+                                    Text(StudyRecommendations.clock(rec.window.start)+"–"+StudyRecommendations.clock(rec.window.end))
+                                        .font(.subheadline.monospacedDigit())
+                                    if let previous=rec.previous,!previous.location.isEmpty {
+                                        studyAnchor(previous,previous:true,campus:campus)
+                                    }
+                                    if let next=rec.next,!next.location.isEmpty {
+                                        studyAnchor(next,previous:false,campus:campus)
+                                    }
+                                }
+                                if !result.recommendations.isEmpty {
+                                    Text("到达后确认教室开放；预留时间并非实际步行时间。").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }.padding(.top,8)
+            } label: {
+                VStack(alignment:.leading,spacing:3){
+                    Text("按我的课表找自习室").font(.headline)
+                    Text("课表空档 × 教室实际占用").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func studyAnchor(_ item:StudyBusy,previous:Bool,campus:String)->some View {
+        let time=StudyRecommendations.clock(previous ? item.interval.end:item.interval.start)
+        let warning=StudyRecommendations.campusMismatch(campus,item.location) ? " · 跨校区，请留出交通时间":""
+        return Text((previous ? "上一课结束 ":"下一课开始 ")+time+" · "+item.location+warning).font(.caption).foregroundStyle(.secondary)
+    }
+
     private func matrixCard(showPeriodNumbers: Bool) -> some View {
         let d = Int(day) ?? 1
         return GlassCard(padding: 14) {
@@ -407,7 +494,7 @@ struct ClassroomsView: View {
                 HStack {
                     Text("教室占用矩阵").font(.headline)
                     Spacer()
-                    Text("绿: 空闲 · 红: 课程 · 橙: 考试")
+                    Text("绿：空闲 · 红：课程 · 橙：考试 · 灰：未查")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -415,12 +502,19 @@ struct ClassroomsView: View {
                 if loading {
                     ProgressView("正在读取教务排课…")
                         .frame(maxWidth: .infinity, minHeight: 80)
-                } else if app.classroomRooms.isEmpty {
-                    Text("选择教学区与教学楼后点击「查询」。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                } else if displayedRooms.isEmpty {
+                    let queryError=app.classroomQueryError(area:area,building:building,week:week,day:day)
+                    if queryError.isEmpty {
+                        Text("当前日期尚无占用结果，请点击查询。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment:.leading,spacing:8) {
+                            Text(queryError).font(.subheadline).foregroundStyle(.secondary)
+                            Button("重新查询") { Task { await query() } }.buttonStyle(.bordered).controlSize(.small)
+                        }
+                    }
                 } else {
-                    ForEach(app.classroomRooms.prefix(visibleLimit)) { room in
+                    ForEach(displayedRooms.prefix(visibleLimit)) { room in
                         let occMap = Dictionary(grouping: room.occupancy.filter { $0.day == d }.flatMap { occ in
                             (occ.start..<(occ.start + occ.span)).map { ($0, occ.type) }
                         }, by: { $0.0 }).mapValues { $0.first?.1 ?? "occupied" }
@@ -435,27 +529,34 @@ struct ClassroomsView: View {
                             }
                             HStack(spacing: 3) {
                                 ForEach(1...12, id: \.self) { period in
-                                    let kind = occMap[period]
+                                    let known = room.occupancyVerified == true
+                                    let kind = known ? occMap[period] : nil
                                     let color: Color = {
+                                        guard known else { return Color.secondary.opacity(0.08) }
                                         switch kind {
                                         case "course": return .red.opacity(0.75)
                                         case "exam": return .orange.opacity(0.8)
-                                        case "occupied": return AppTheme.brand.opacity(0.75)
-                                        default: return AppTheme.emerald.opacity(0.32)
+                                        case nil: return AppTheme.emerald.opacity(0.32)
+                                        default: return AppTheme.brand.opacity(0.75)
                                         }
                                     }()
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                                             .fill(color)
                                             .frame(height: showPeriodNumbers ? 22 : 16)
+                                            .overlay {
+                                                if !known { RoundedRectangle(cornerRadius:4).stroke(Color.secondary.opacity(0.45),style:StrokeStyle(lineWidth:1,dash:[2,2])) }
+                                            }
                                         if showPeriodNumbers {
                                             Text("\(period)")
                                                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
                                                 .foregroundStyle(kind == nil ? Color.primary.opacity(0.7) : Color.white)
                                         }
                                     }
+                                    .accessibilityLabel("\(room.name) 第\(period)节 \(known ? (kind == nil ? "空闲" : "占用") : "未查")")
                                 }
                             }
+                            if room.occupancyVerified != true { Text("教务未返回完整占用表").font(.caption2).foregroundStyle(.secondary) }
                             if !showPeriodNumbers {
                                 HStack {
                                     Text("第1节").font(.system(size: 9)).foregroundStyle(.tertiary)
@@ -470,8 +571,8 @@ struct ClassroomsView: View {
                         .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
-                    if app.classroomRooms.count > visibleLimit {
-                        Button("再显示 \(min(40, app.classroomRooms.count - visibleLimit)) 间（共 \(app.classroomRooms.count) 间）") {
+                    if displayedRooms.count > visibleLimit {
+                        Button("再显示 \(min(40, displayedRooms.count - visibleLimit)) 间（共 \(displayedRooms.count) 间）") {
                             visibleLimit += 40
                         }
                         .font(.caption.weight(.semibold))
@@ -507,7 +608,12 @@ struct ClassroomsView: View {
                     }
                 }
 
-                if filteredRooms.isEmpty {
+                if loading {
+                    ProgressView("正在读取教务排课…")
+                } else if displayedRooms.isEmpty {
+                    Text("当前日期尚无占用结果，请点击查询。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if filteredRooms.isEmpty {
                     Text("没有匹配的教室，换个关键字或放宽连续节次。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -517,13 +623,14 @@ struct ClassroomsView: View {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(room.name).font(.subheadline.weight(.semibold))
-                                Text("已排 \(room.occupancy.filter { $0.day == d }.count) 节")
+                                Text(room.occupancyVerified==true ? "已排 \(room.occupancy.filter { $0.day == d }.count) 节" : "占用未查")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             if slots.isEmpty {
-                                StatusPill(text: "已排满", color: .secondary)
+                                let longest = AcademicParsers.freeSlots(rooms:[room],day:d,minSpan:1).map { $0.span }.max() ?? 0
+                                StatusPill(text: room.occupancyVerified != true ? "未查" : longest>0 ? "有空档，最长 \(longest) 节" : "已排满", color: .secondary)
                             } else {
                                 HStack(spacing: 4) {
                                     ForEach(slots.prefix(2)) { slot in

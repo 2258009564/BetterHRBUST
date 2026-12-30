@@ -43,6 +43,7 @@ type ClassroomDaySchedule struct {
 	Week         int                      `json:"week"`
 	Day          int                      `json:"day"`
 	Date         string                   `json:"date"`
+	DayVerified  bool                     `json:"dayVerified,omitempty"`
 	Rooms        []academic.ClassroomRoom `json:"rooms"`
 }
 
@@ -179,15 +180,22 @@ func ParseClassroomDaySchedule(rawHTML string, fallbackDay int) ClassroomDaySche
 		}
 		id := strings.TrimPrefix(strings.TrimSpace(attrOf(row, "id")), "tr")
 		nested := queryFirst(cells[6], "table")
+		verified := verifiedOccupancyGrid(nested)
+		known := make([]int, 0, 1)
+		if schedule.DayVerified && verified {
+			known = append(known, effectiveDay)
+		}
 		schedule.Rooms = append(schedule.Rooms, academic.ClassroomRoom{
-			ID:               id,
-			Name:             name,
-			Seats:            parseOptionalInt(collapseSpace(nodeText(cells[1]))),
-			ScheduleCapacity: parseOptionalInt(collapseSpace(nodeText(cells[2]))),
-			ExamCapacity:     parseOptionalInt(collapseSpace(nodeText(cells[3]))),
-			DeskType:         collapseSpace(nodeText(cells[4])),
-			RoomType:         collapseSpace(nodeText(cells[5])),
-			Occupancy:        parseNestedOccupancy(nested, effectiveDay),
+			ID:                id,
+			Name:              name,
+			Seats:             parseOptionalInt(collapseSpace(nodeText(cells[1]))),
+			ScheduleCapacity:  parseOptionalInt(collapseSpace(nodeText(cells[2]))),
+			ExamCapacity:      parseOptionalInt(collapseSpace(nodeText(cells[3]))),
+			DeskType:          collapseSpace(nodeText(cells[4])),
+			RoomType:          collapseSpace(nodeText(cells[5])),
+			Occupancy:         parseNestedOccupancy(nested, effectiveDay),
+			OccupancyVerified: verified,
+			KnownDays:         known,
 		})
 	}
 	return schedule
@@ -205,6 +213,7 @@ func parseScheduleHeading(doc *html.Node, fallbackDay int) ClassroomDaySchedule 
 		day = weekdayTextIndex(m[1])
 		date = m[2]
 	}
+	verified := day > 0 && week > 0 && date != ""
 	if day == 0 {
 		day = fallbackDay
 	}
@@ -222,6 +231,7 @@ func parseScheduleHeading(doc *html.Node, fallbackDay int) ClassroomDaySchedule 
 		Week:         week,
 		Day:          day,
 		Date:         date,
+		DayVerified:  verified,
 	}
 }
 
@@ -231,6 +241,35 @@ func parseOptionalInt(text string) int {
 		return 0
 	}
 	return n
+}
+
+func verifiedOccupancyGrid(nested *html.Node) bool {
+	if nested == nil {
+		return false
+	}
+	rows := tableRows(nested)
+	if len(rows) < 2 {
+		return false
+	}
+	headerCount := 0
+	for _, child := range elementChildren(rows[0]) {
+		if child.Data == "td" || child.Data == "th" {
+			headerCount++
+		}
+	}
+	cells := rowCells(rows[1])
+	if headerCount != 12 || len(cells) != 12 {
+		return false
+	}
+	for _, cell := range cells {
+		if span := strings.TrimSpace(attrOf(cell, "colspan")); span != "" && span != "1" {
+			return false
+		}
+		if rowspan := strings.TrimSpace(attrOf(cell, "rowspan")); rowspan != "" && rowspan != "1" {
+			return false
+		}
+	}
+	return true
 }
 
 func parseNestedOccupancy(nested *html.Node, day int) []academic.ClassroomOccupancy {
@@ -329,6 +368,10 @@ func AggregateClassroomWeekSchedule(days []ClassroomDaySchedule) ([]academic.Cla
 			if !ok {
 				copied := room
 				copied.Occupancy = append([]academic.ClassroomOccupancy(nil), room.Occupancy...)
+				copied.KnownDays = make([]int, 0, 7)
+				if academic.RoomDayKnown(room, day.Day) {
+					copied.KnownDays = append(copied.KnownDays, day.Day)
+				}
 				byKey[key] = &copied
 				order = append(order, key)
 				continue
@@ -349,6 +392,9 @@ func AggregateClassroomWeekSchedule(days []ClassroomDaySchedule) ([]academic.Cla
 				existing.RoomType = room.RoomType
 			}
 			existing.Occupancy = append(existing.Occupancy, room.Occupancy...)
+			if academic.RoomDayKnown(room, day.Day) && !academic.RoomDayKnown(*existing, day.Day) {
+				existing.KnownDays = append(existing.KnownDays, day.Day)
+			}
 		}
 	}
 
@@ -406,6 +452,7 @@ func (s *Service) ClassroomDaySchedule(
 	buildingID string,
 	week int,
 	day int,
+	expectedBuilding ...string,
 ) (ClassroomDaySchedule, error) {
 	fields := []FormField{
 		{Name: "aid", Value: defaultPlaceholder(aid, "-1")},
@@ -421,7 +468,17 @@ func (s *Service) ClassroomDaySchedule(
 	if err := checkUrupError(resp.HTML); err != nil {
 		return ClassroomDaySchedule{}, err
 	}
-	return ParseClassroomDaySchedule(resp.HTML, day), nil
+	schedule := ParseClassroomDaySchedule(resp.HTML, day)
+	if !schedule.DayVerified && len(schedule.Rooms) == 0 {
+		return ClassroomDaySchedule{}, fmt.Errorf("教务未返回教室占用表")
+	}
+	if schedule.DayVerified && len(expectedBuilding) > 0 && expectedBuilding[0] != "" && compactStudyLabel(schedule.BuildingName) != compactStudyLabel(expectedBuilding[0]) {
+		return ClassroomDaySchedule{}, fmt.Errorf("教务返回了其他教学楼（%s），请重新查询 %s", schedule.BuildingName, expectedBuilding[0])
+	}
+	if schedule.DayVerified && (schedule.Day != day || schedule.Week != week) {
+		return ClassroomDaySchedule{}, fmt.Errorf("教务返回第%d周周%d，与所选第%d周周%d不符", schedule.Week, schedule.Day, week, day)
+	}
+	return schedule, nil
 }
 
 // ClassroomWeekSchedule 并发拉取第 week 周周一至周日（1~7）整楼占用，并聚合生成每周汇总。
@@ -430,6 +487,7 @@ func (s *Service) ClassroomWeekSchedule(
 	aid string,
 	buildingID string,
 	week int,
+	expectedBuilding ...string,
 ) (ClassroomWeekSchedule, error) {
 	if err := s.requireSession(); err != nil {
 		return ClassroomWeekSchedule{}, err
@@ -446,7 +504,7 @@ func (s *Service) ClassroomWeekSchedule(
 		wg.Add(1)
 		go func(day int) {
 			defer wg.Done()
-			sched, err := s.ClassroomDaySchedule(ctx, aid, buildingID, week, day)
+			sched, err := s.ClassroomDaySchedule(ctx, aid, buildingID, week, day, expectedBuilding...)
 			results[day-1] = dayResult{day: day, schedule: sched, err: err}
 		}(d)
 	}

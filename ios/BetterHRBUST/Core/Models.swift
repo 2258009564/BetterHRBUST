@@ -59,6 +59,7 @@ struct TimetableResult: Codable, Equatable {
     var completeGrid: Bool? = nil
     var verifiedScope: TimetableAcademicScope? = nil
     var syncPairID: String? = nil
+    var studyPairConfirmed: Bool? = nil
 }
 
 struct TimetableCell: Codable, Equatable, Identifiable {
@@ -321,6 +322,52 @@ struct ClassroomRoom: Codable, Equatable, Identifiable {
     var occupancy: [ClassroomOccupancy]
     var roomType: String = ""
     var seats: Int = 0
+    var scheduleCapacity: Int? = nil
+    var occupancyVerified: Bool? = nil
+}
+struct ClassroomsDayResponse: Equatable {
+    var semester = ""
+    var buildingName = ""
+    var week = 0
+    var day = 0
+    var date = ""
+    var dayVerified = false
+    var rooms: [ClassroomRoom] = []
+
+    private func normalizedBuildingName(_ value:String)->String {
+        value.replacingOccurrences(of:"\\s+",with:"",options:.regularExpression)
+    }
+
+    func queryMismatch(week expectedWeek:Int, day expectedDay:Int, building expectedBuilding:String?=nil)->String? {
+        if !dayVerified && rooms.isEmpty {return "教务未返回教室占用表，请重新查询"}
+        guard dayVerified else {return nil}
+        if let expectedBuilding, !expectedBuilding.isEmpty, normalizedBuildingName(expectedBuilding) != normalizedBuildingName(buildingName) {
+            return "教务返回了其他教学楼（\(buildingName.isEmpty ? "未知" : buildingName)），请重新查询 \(expectedBuilding)"
+        }
+        if week != expectedWeek || day != expectedDay {return "教务返回的周次或日期不符，请重新查询"}
+        return nil
+    }
+
+    /// A different date heading or a truncated grid must never produce a free-room claim.
+    func roomsForDay(week expectedWeek: Int, day expectedDay: Int, building expectedBuilding: String? = nil) -> [ClassroomRoom] {
+        let confirmed = dayVerified && queryMismatch(week:expectedWeek,day:expectedDay,building:expectedBuilding)==nil
+        return rooms.map { room in
+            var entry = room
+            entry.occupancyVerified = confirmed && room.occupancyVerified == true
+            if entry.occupancyVerified != true { entry.occupancy = [] }
+            return entry
+        }
+    }
+}
+struct StudyClassroomQueryKey: Equatable {
+    let epoch: Int
+    let account: String
+    let studentId: String
+    let realm: String
+    let area: String
+    let building: String
+    let week: String
+    let day: String
 }
 
 struct FreeClassroomSlot: Equatable, Identifiable {

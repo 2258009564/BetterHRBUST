@@ -82,6 +82,13 @@ func campusLoginRequired(c *ui.Context, s *app.State, key string) bool {
 }
 
 // buildRoomOccupancyMap 将教室的占用记录展开为 day-section -> Occupancy，便于区分课程/考试/其它类型。
+func classroomKey(room academic.ClassroomRoom) string {
+	if room.ID != "" {
+		return room.ID
+	}
+	return room.Name
+}
+
 func buildRoomOccupancyMap(occupancy []academic.ClassroomOccupancy) map[string]academic.ClassroomOccupancy {
 	out := make(map[string]academic.ClassroomOccupancy, len(occupancy)*2)
 	for _, item := range occupancy {
@@ -170,6 +177,7 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 		var summaries []academic.ClassroomRoomSummary
 		allDayFreeCount := 0
 		freeRoomCount := 0
+		unknownRoomCount := 0
 		if cs.Schedule.Ready {
 			opts := academic.ClassroomScheduleOptions{MinSpan: cs.MinSpan}
 			if cs.Day != 0 {
@@ -181,26 +189,16 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 				}
 			} else {
 				summaries = academic.SummarizeClassrooms(week.Rooms, opts)
-				if len(week.FailedDays) != 0 {
-					for i := range summaries {
-						room := &summaries[i]
-						room.FreeSlotLabels = room.FreeSlotLabels[:0]
-						room.FreeSpan = 0
-						for _, slot := range room.FreeSlots {
-							if known[slot.Day] {
-								room.FreeSpan += slot.Span
-								room.FreeSlotLabels = append(room.FreeSlotLabels, academic.FormatFreeSlot(slot))
-							}
-						}
-					}
-				}
 			}
 			summaries = academic.SortClassroomsByFreeTime(summaries)
 			for _, room := range summaries {
+				if len(room.UnknownDays) > 0 {
+					unknownRoomCount++
+				}
 				if room.FreeSpan > 0 {
 					freeRoomCount++
 				}
-				if room.OccupiedCount == 0 && (cs.Day == 0 || known[cs.Day]) {
+				if room.OccupiedCount == 0 && len(room.UnknownDays) == 0 && room.ConfirmedDays > 0 {
 					allDayFreeCount++
 				}
 			}
@@ -328,7 +326,15 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 					})
 
 					if cs.Schedule.Ready {
-						md3e.LabelText(c, fmt.Sprintf("共 %d 间 · 整日无课 %d · 可自习 %d", len(summaries), allDayFreeCount, freeRoomCount), md3e.TextOptions{
+						availabilityLabel := "整日无课"
+						if cs.Day == 0 {
+							availabilityLabel = "整周无课"
+						}
+						summaryLabel := fmt.Sprintf("共 %d 间 · %s %d · 可自习 %d", len(summaries), availabilityLabel, allDayFreeCount, freeRoomCount)
+						if unknownRoomCount > 0 {
+							summaryLabel += fmt.Sprintf(" · 数据未齐 %d", unknownRoomCount)
+						}
+						md3e.LabelText(c, summaryLabel, md3e.TextOptions{
 							Role:        tokens.LabelMedium,
 							Emphasized:  true,
 							Color:       colors.OnSurfaceVariant,
@@ -351,6 +357,12 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 		loadStatus(c, "classroom-options-progress", "正在加载校区选项", &cs.Options)
 		loadStatus(c, "classroom-buildings-progress", "正在加载教学楼列表", &cs.Buildings)
 		loadStatus(c, "classroom-week-progress", "正在查询整周教室占用", &cs.Schedule)
+
+		campusName := "校区待选"
+		if cs.Area >= 0 && cs.Area < len(areas) {
+			campusName = areas[cs.Area]
+		}
+		buildStudyRecommendation(c, s, currentWeekNum, campusName, currentBuildingName)
 
 		if !cs.Schedule.Ready {
 			if !cs.Options.Busy && !cs.Buildings.Busy && !cs.Schedule.Busy {
@@ -405,7 +417,7 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 		// 构建完整教室索引（供点击行打开 7×12 周弹窗）
 		fullByID := make(map[string]academic.ClassroomRoom, len(week.Rooms))
 		for _, full := range week.Rooms {
-			fullByID[full.ID] = full
+			fullByID[classroomKey(full)] = full
 		}
 
 		kw := strings.ToLower(strings.TrimSpace(cs.RoomQuery))
@@ -502,7 +514,7 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 				md3e.VirtualList(c.Key("classroom-virtual-list"), len(filtered), func(r ui.ListRow) {
 					roomCopy := filtered[r.Index]
 					fullRoom := roomCopy.ClassroomRoom
-					if found, ok := fullByID[roomCopy.ID]; ok {
+					if found, ok := fullByID[classroomKey(roomCopy.ClassroomRoom)]; ok {
 						fullRoom = found
 					}
 					occMap := buildRoomOccupancyMap(fullRoom.Occupancy)
@@ -520,6 +532,9 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 								if roomCopy.RoomType != "" {
 									meta = roomCopy.RoomType + " · " + meta
 								}
+								if len(roomCopy.UnknownDays) > 0 {
+									meta += fmt.Sprintf(" · %d 天未查", len(roomCopy.UnknownDays))
+								}
 								md3e.LabelText(c, meta, md3e.TextOptions{
 									Role:        tokens.LabelSmall,
 									Color:       colors.OnSurfaceVariant,
@@ -535,7 +550,7 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 										ui.Box(c).Width(8).Shrink(0)
 									}
 									cellType := ""
-									if previewDay <= 0 || !known[previewDay] {
+									if previewDay <= 0 || !known[previewDay] || !academic.RoomDayKnown(fullRoom, previewDay) {
 										cellType = "unknown"
 									} else if occ, busy := occMap[academic.OccupancyKey(previewDay, sec)]; busy {
 										cellType = nonEmptyText(occ.Type, "occupied")
@@ -562,24 +577,32 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 							ui.Box(c).Width(74).Shrink(0).AlignItems(ui.End).Children(func() {
 								tone := theme.StatusNeutral
 								label := "无连堂"
+								if len(roomCopy.UnknownDays) > 0 {
+									label = "未查完整"
+								}
 								if roomCopy.FreeSpan > 0 {
 									tone = theme.StatusSuccess
 									label = fmt.Sprintf("%d 节空", roomCopy.FreeSpan)
 								}
-								theme.StatusPill(c, label, tone, theme.StatusPillOptions{
-									Radius:      theme.RadiusBentoTag,
-									TabularNums: true,
-								})
+								theme.StatusPill(c, label, tone, theme.StatusPillOptions{Radius: theme.RadiusBentoTag, TabularNums: true})
 							})
 						})
-
+						slotLabel := ""
 						if len(roomCopy.FreeSlotLabels) > 0 {
-							md3e.LabelText(c, "可自习时段："+strings.Join(roomCopy.FreeSlotLabels, " · "), md3e.TextOptions{
-								Role:        tokens.LabelSmall,
-								Color:       colors.OnSurfaceVariant,
-								TabularNums: true,
-								MaxLines:    1,
-							})
+							slotLabel = "可自习时段：" + strings.Join(roomCopy.FreeSlotLabels, " · ")
+						}
+						if len(roomCopy.UnknownDays) > 0 {
+							var names []string
+							for _, day := range roomCopy.UnknownDays {
+								names = append(names, query.WeekdayNames[day])
+							}
+							if slotLabel != "" {
+								slotLabel += " · "
+							}
+							slotLabel += "未查：" + strings.Join(names, "、")
+						}
+						if slotLabel != "" {
+							md3e.LabelText(c, slotLabel, md3e.TextOptions{Role: tokens.LabelSmall, Color: colors.OnSurfaceVariant, TabularNums: true, MaxLines: 1})
 						}
 					})
 				}, md3e.VirtualListOptions{
@@ -589,12 +612,12 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 					Gap:       6,
 					Label:     "空教室列表",
 					ItemKey: func(idx int) any {
-						return filtered[idx].ID
+						return classroomKey(filtered[idx].ClassroomRoom)
 					},
 					OnClick: func(idx int) {
 						roomCopy := filtered[idx]
 						fullRoom := roomCopy.ClassroomRoom
-						if found, ok := fullByID[roomCopy.ID]; ok {
+						if found, ok := fullByID[classroomKey(roomCopy.ClassroomRoom)]; ok {
 							fullRoom = found
 						}
 						cs.DetailOpen = true

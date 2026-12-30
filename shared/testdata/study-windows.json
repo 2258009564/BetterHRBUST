@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "description": "校园当地分钟数的教室空档与个人忙时求交集；区间左闭右开、前后预留为用户选择、非实际步行时间。",
+  "cases": [
+    {
+      "name": "between_two_courses",
+      "roomWindows": [
+        {
+          "start": 480,
+          "end": 720
+        }
+      ],
+      "busy": [
+        {
+          "start": 490,
+          "end": 540
+        },
+        {
+          "start": 660,
+          "end": 710
+        }
+      ],
+      "options": {
+        "buffer": 15,
+        "minMinutes": 45,
+        "notBefore": 480
+      },
+      "expected": [
+        {
+          "start": 555,
+          "end": 645,
+          "duration": 90
+        }
+      ]
+    },
+    {
+      "name": "time_boundary_touch",
+      "roomWindows": [
+        {
+          "start": 545,
+          "end": 590
+        }
+      ],
+      "busy": [
+        {
+          "start": 490,
+          "end": 545
+        },
+        {
+          "start": 590,
+          "end": 630
+        }
+      ],
+      "options": {
+        "buffer": 0,
+        "minMinutes": 45,
+        "notBefore": 0
+      },
+      "expected": [
+        {
+          "start": 545,
+          "end": 590,
+          "duration": 45
+        }
+      ]
+    },
+    {
+      "name": "not_return_short_gaps",
+      "roomWindows": [
+        {
+          "start": 480,
+          "end": 600
+        }
+      ],
+      "busy": [
+        {
+          "start": 525,
+          "end": 555
+        }
+      ],
+      "options": {
+        "buffer": 15,
+        "minMinutes": 35,
+        "notBefore": 0
+      },
+      "expected": []
+    },
+    {
+      "name": "overlap_busy_ranges",
+      "roomWindows": [
+        {
+          "start": 480,
+          "end": 720
+        }
+      ],
+      "busy": [
+        {
+          "start": 520,
+          "end": 600
+        },
+        {
+          "start": 580,
+          "end": 650
+        }
+      ],
+      "options": {
+        "buffer": 10,
+        "minMinutes": 40,
+        "notBefore": 0
+      },
+      "expected": [
+        {
+          "start": 660,
+          "end": 720,
+          "duration": 60
+        }
+      ]
+    },
+    {
+      "name": "respect_now_and_multiple_room_windows",
+      "roomWindows": [
+        {
+          "start": 480,
+          "end": 710
+        },
+        {
+          "start": 810,
+          "end": 910
+        }
+      ],
+      "busy": [],
+      "options": {
+        "buffer": 15,
+        "minMinutes": 30,
+        "notBefore": 700
+      },
+      "expected": [
+        {
+          "start": 810,
+          "end": 910,
+          "duration": 100
+        }
+      ]
+    },
+    {
+      "name": "room_window_exact_duration",
+      "roomWindows": [
+        {
+          "start": 810,
+          "end": 855
+        }
+      ],
+      "busy": [],
+      "options": {
+        "buffer": 15,
+        "minMinutes": 45,
+        "notBefore": 0
+      },
+      "expected": [
+        {
+          "start": 810,
+          "end": 855,
+          "duration": 45
+        }
+      ]
+    }
+  ]
+}

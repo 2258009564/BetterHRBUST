@@ -71,6 +71,10 @@ final class AppState: ObservableObject {
         timetableArchive?.current(verifiedTimetableScope()) ?? TimetableOverridesPayload()
     }
     @Published var classroomRooms: [ClassroomRoom] = []
+    @Published private var classroomStudySchedule: ClassroomsDayResponse?
+    @Published private var classroomQueryErrorMessage = ""
+    private var classroomStudyRequest: StudyClassroomQueryKey?
+    private var classroomQueryGeneration = 0
     @Published var classroomOptions = ClassroomQueryOptions()
     @Published var defaultAreaId = ""
     @Published var defaultBuildingId = ""
@@ -725,9 +729,11 @@ final class AppState: ObservableObject {
             }
 
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
-            if warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope,
-               !advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
-                warnings.append("课表变更")
+            if warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope {
+                if advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
+                    timetable.studyPairConfirmed = true
+                    baseTimetable.studyPairConfirmed = true
+                } else { warnings.append("课表变更") }
             }
             sessionExpired = false
             showSessionBanner = false
@@ -881,25 +887,83 @@ final class AppState: ObservableObject {
         }
     }
 
+    var studyPersonalSnapshot: StudyPersonalSnapshot? {
+        guard !isSyncing,let scope=verifiedTimetableScope(),scope.realm=="official",
+              timetable.studyPairConfirmed==true,baseTimetable.studyPairConfirmed==true else{return nil}
+        return StudyPersonalSnapshot(scope:scope,combineCells:timetable.cells,baseCells:baseTimetable.cells,overrides:overrides,exams:exams)
+    }
+
+    func classroomCoverageResponse(area:String,building:String,week:String,day:String)->ClassroomsDayResponse?{
+        let expected=StudyClassroomQueryKey(epoch:timetableEpoch,account:username,studentId:studentId,realm:timetableRealm,
+            area:area,building:building,week:week,day:day)
+        return isLoggedIn && !sessionExpired && expected==classroomStudyRequest ? classroomStudySchedule:nil
+    }
+
+    func classroomQueryError(area:String,building:String,week:String,day:String)->String {
+        let expected=StudyClassroomQueryKey(epoch:timetableEpoch,account:username,studentId:studentId,realm:timetableRealm,
+            area:area,building:building,week:week,day:day)
+        return expected==classroomStudyRequest ? classroomQueryErrorMessage : ""
+    }
+
+    func studyClassroomResponse(area:String,building:String,week:String,day:String)->ClassroomsDayResponse?{
+        guard timetableRealm == "official" else { return nil }
+        return classroomCoverageResponse(area:area,building:building,week:week,day:day)
+    }
+
     func queryClassrooms(area: String, building: String, week: String, day: String) async {
+        classroomQueryGeneration += 1
+        let generation=classroomQueryGeneration
+        let expected=StudyClassroomQueryKey(epoch:timetableEpoch,account:username,studentId:studentId,realm:timetableRealm,
+            area:area,building:building,week:week,day:day)
+        func isCurrent()->Bool{
+            generation==classroomQueryGeneration && expected.epoch==timetableEpoch &&
+            expected.account==username && expected.studentId==studentId && expected.realm==timetableRealm
+        }
+        classroomStudyRequest=nil
+        classroomStudySchedule=nil
+        classroomQueryErrorMessage=""
         #if DEBUG
         if isDemoMode {
-            classroomRooms = MockData.classrooms
+            classroomRooms = MockData.classrooms.map { room in
+                var example=room; example.occupancyVerified=true; return example
+            }
             classroomOptions = MockData.classroomOptions
+            classroomStudyRequest=expected
+            classroomStudySchedule=ClassroomsDayResponse(buildingName:classroomOptions.buildings.first{$0.value==building}?.label ?? building,
+                week:Int(week) ?? 0,day:Int(day) ?? 0,dayVerified:true,rooms:classroomRooms)
             return
         }
         #endif
         do {
             if classroomOptions.areas.isEmpty {
                 let html = try await http.get("teacher/teachresource/roomschedulequery.jsdo", preferred: CharsetDecoder.gbk)
+                guard isCurrent() else{return}
                 classroomOptions = AcademicParsers.parseClassroomOptions(html)
             }
             let html = try await http.post("teacher/teachresource/roomschedule_week.jsdo", fields: [
                 "aid": area, "buildingid": building, "whichweek": week, "week": day
             ], preferred: CharsetDecoder.gbk, gbk: true)
-            classroomRooms = AcademicParsers.parseClassroomDay(html, day: Int(day) ?? 1)
+            guard isCurrent() else{return}
+            let received=AcademicParsers.parseClassroomDayResponse(html,fallbackDay:Int(day) ?? 1)
+            let expectedName=classroomOptions.buildings.first{$0.value==building}?.label
+            if let mismatch=received.queryMismatch(week:Int(week) ?? 0,day:Int(day) ?? 0,building:expectedName) {
+                classroomRooms=[]
+                classroomStudyRequest=expected
+                classroomQueryErrorMessage=mismatch
+                lastError=mismatch
+                return
+            }
+            classroomRooms = received.rooms
+            if isLoggedIn {
+                classroomStudyRequest=expected
+                classroomStudySchedule=received
+            }
         } catch {
-            lastError = error.localizedDescription
+            if isCurrent(){
+                classroomStudyRequest=expected
+                classroomQueryErrorMessage=error.localizedDescription
+                lastError=error.localizedDescription
+            }
         }
     }
 

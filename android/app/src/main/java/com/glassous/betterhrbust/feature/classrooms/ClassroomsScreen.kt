@@ -27,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -43,7 +45,8 @@ import com.glassous.betterhrbust.core.model.ClassroomRoom
 import com.glassous.betterhrbust.core.model.NamedOption
 import com.glassous.betterhrbust.core.network.SessionExpiredException
 import com.glassous.betterhrbust.feature.auth.QuickLoginDialog
-import com.glassous.betterhrbust.core.parser.ClassroomFreeRange
+import com.glassous.betterhrbust.core.parser.ClassroomCoverage
+import com.glassous.betterhrbust.core.parser.ClassroomCoverageSummary
 import com.glassous.betterhrbust.core.parser.ClassroomScheduleLogic
 import com.glassous.betterhrbust.core.ui.AppTextFieldShape
 import com.glassous.glescompose.layout.LocalBottomContentInset
@@ -60,18 +63,11 @@ import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
-/** 教室 + 空闲时段汇总（UI 层模型） */
-private data class RoomSummary(
-    val room: ClassroomRoom,
-    val ranges: List<ClassroomFreeRange>,
-    val labels: List<String>,
-    val occupiedCount: Int,
-    val freeSpan: Int
-)
-
 private val WEEKDAY_TEXTS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 private const val ROOM_COLUMN_WIDTH = 108
+private data class StudyDayRequest(val account:String,val studentId:String,val loginAt:Long,val realm:String,val area:String,val building:String,val week:Int,val day:Int)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClassroomsScreen(
     onBack: () -> Unit,
@@ -81,6 +77,8 @@ fun ClassroomsScreen(
     val academicRepo = remember { app.academicRepository }
     val authRepo = remember { app.authRepository }
     val prefsManager = remember { app.preferencesManager }
+    val syncManager = remember { app.syncManager }
+    val isSyncing by syncManager.isSyncing.collectAsState()
     val prefs by prefsManager.preferencesFlow.collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
 
@@ -100,8 +98,22 @@ fun ClassroomsScreen(
 
     var schedule by remember { mutableStateOf<ClassroomDaySchedule?>(null) }
     val daySchedules = remember { mutableStateMapOf<Int, ClassroomDaySchedule>() }
+    val studyRequests = remember { mutableStateMapOf<Int, StudyDayRequest>() }
+    val studyFetchedAt = remember { mutableStateMapOf<Int,Long>() }
+    fun studyRequest(day:Int):StudyDayRequest {
+        val p=prefs
+        return StudyDayRequest(p?.username.orEmpty(),p?.studentId.orEmpty(),p?.lastLoginAt ?: 0L,p?.academicBaseUrl.orEmpty(),
+            selectedArea,selectedBuilding,selectedWeek,day)
+    }
+    val studyAccount=prefs?.username.orEmpty()
+    val studyStudent=prefs?.studentId.orEmpty()
+    val studyLogin=prefs?.lastLoginAt ?: 0L
+    val studySource by androidx.compose.runtime.key(studyAccount,studyStudent,studyLogin) {
+        remember(studyAccount,studyStudent,studyLogin) {
+            academicRepo.observeStudyPersonalSnapshot(studyAccount,studyStudent,studyLogin)
+        }.collectAsState(initial=null)
+    }
     var weekLoaded by remember { mutableStateOf(false) }
-    var dataVersion by remember { mutableIntStateOf(0) }
 
     var isLoadingOptions by remember { mutableStateOf(false) }
     var isLoadingSchedule by remember { mutableStateOf(false) }
@@ -116,9 +128,10 @@ fun ClassroomsScreen(
 
     fun resetDayCache() {
         daySchedules.clear()
+        studyRequests.clear()
+        studyFetchedAt.clear()
         weekLoaded = false
         weekProgress = 0
-        dataVersion++
     }
 
     /**
@@ -145,29 +158,50 @@ fun ClassroomsScreen(
         }
     }
 
-    suspend fun queryDay() {
-        val building = selectedBuilding
-        if (building.isBlank() || selectedWeek <= 0) return
-        if (daySchedules[selectedDay] != null) {
-            schedule = daySchedules[selectedDay]
+    fun acceptClassroomDay(request: StudyDayRequest, response: ClassroomDaySchedule): Boolean {
+        val buildingName = buildings.firstOrNull { it.id == request.building }?.name.orEmpty()
+        val mismatch = ClassroomCoverage.responseError(response, request.week, request.day, buildingName)
+        if (mismatch != null) {
+            daySchedules.remove(request.day)
+            studyRequests.remove(request.day)
+            studyFetchedAt.remove(request.day)
+            weekLoaded = false
+            if (selectedDay == request.day) schedule = null
+            error = mismatch
+            return false
+        }
+        daySchedules[request.day] = response
+        studyRequests[request.day] = request
+        studyFetchedAt[request.day] = System.currentTimeMillis()
+        if (selectedDay == request.day) schedule = response
+        return true
+    }
+
+    suspend fun queryDay(force:Boolean=false) {
+        val request = studyRequest(selectedDay)
+        if (request.building.isBlank() || request.week <= 0) return
+        if (!force && daySchedules[request.day] != null && studyRequests[request.day] == request) {
+            schedule = daySchedules[request.day]
             return
         }
         if (isLoadingSchedule) return
         isLoadingSchedule = true
+        studyRequests.remove(request.day)
+        studyFetchedAt.remove(request.day)
         error = ""
         val result = guardedCall {
-            academicRepo.getClassroomDaySchedule(selectedArea, building, selectedWeek, selectedDay).last()
+            academicRepo.getClassroomDaySchedule(request.area, request.building, request.week, request.day).last()
         }
-        when (result) {
-            is Resource.Success -> {
-                schedule = result.data
-                daySchedules[selectedDay] = result.data
-                dataVersion++
+        if (studyRequest(request.day)==request) {
+            when (result) {
+                is Resource.Success -> acceptClassroomDay(request,result.data)
+                is Resource.Error -> if(selectedDay==request.day) error = result.message
+                else -> Unit
             }
-            is Resource.Error -> error = result.message
-            else -> Unit
         }
         isLoadingSchedule = false
+        if (selectedDay != request.day || studyRequest(selectedDay).building != request.building ||
+            studyRequest(selectedDay).week != request.week) queryDay()
     }
 
     suspend fun selectArea(aid: String) {
@@ -236,15 +270,19 @@ fun ClassroomsScreen(
         isWeekLoading = true
         weekProgress = 0
         error = ""
+        val initial = studyRequest(selectedDay)
         for (day in 1..7) {
-            if (daySchedules[day] == null) {
+            val request = initial.copy(day=day)
+            if(studyRequest(day)!=request){isWeekLoading=false;return}
+            if (daySchedules[day] == null || studyRequests[day]!=request) {
                 val result = guardedCall {
                     academicRepo
-                        .getClassroomDaySchedule(selectedArea, selectedBuilding, selectedWeek, day)
+                        .getClassroomDaySchedule(request.area, request.building, request.week, day)
                         .last()
                 }
+                if(studyRequest(day)!=request){isWeekLoading=false;return}
                 when (result) {
-                    is Resource.Success -> daySchedules[day] = result.data
+                    is Resource.Success -> if (!acceptClassroomDay(request,result.data)) { isWeekLoading=false;return }
                     is Resource.Error -> {
                         error = result.message
                         isWeekLoading = false
@@ -263,7 +301,6 @@ fun ClassroomsScreen(
         }
         weekLoaded = daySchedules.size == 7
         schedule = daySchedules[selectedDay] ?: schedule
-        dataVersion++
         isWeekLoading = false
     }
 
@@ -302,43 +339,13 @@ fun ClassroomsScreen(
 
     // ---------------- 派生数据 ----------------
 
-    val summaryRooms = remember(weekLoaded, selectedDay, dataVersion) {
-        val source: List<ClassroomRoom> = if (weekLoaded) {
-            val merged = LinkedHashMap<String, ClassroomRoom>()
-            (1..7).forEach { day ->
-                daySchedules[day]?.rooms?.forEach { room ->
-                    val key = room.id.ifBlank { room.name }
-                    val existing = merged[key]
-                    merged[key] = if (existing == null) {
-                        room
-                    } else {
-                        existing.copy(occupancy = existing.occupancy + room.occupancy)
-                    }
-                }
-            }
-            merged.values.toList()
-        } else {
-            schedule?.rooms.orEmpty()
-        }
-
-        source.map { room ->
-            val ranges = if (weekLoaded) {
-                ClassroomScheduleLogic.weekRanges(room.occupancy)
-            } else {
-                ClassroomScheduleLogic.dayRanges(room.occupancy, selectedDay)
-            }
-            RoomSummary(
-                room = room,
-                ranges = ranges,
-                labels = ranges.map(ClassroomScheduleLogic::formatRange),
-                occupiedCount = ClassroomScheduleLogic.occupiedSections(room.occupancy),
-                freeSpan = ranges.sumOf { it.span }
-            )
-        }.sortedWith(
-            compareByDescending<RoomSummary> { it.freeSpan }
-                .thenBy { it.occupiedCount }
-                .thenBy { it.room.name }
-        )
+    // Never re-use a room grid from an expired/previous request while showing the current selection.
+    val currentDaySchedules = daySchedules.filter { (day, _) ->
+        !sessionExpired && prefs?.sessionExpired != true && studyRequests[day] == studyRequest(day)
+    }
+    val selectedClassroomName = buildings.firstOrNull { it.id == selectedBuilding }?.name.orEmpty()
+    val summaryRooms = remember(currentDaySchedules, weekLoaded, selectedDay, selectedWeek, selectedClassroomName) {
+        ClassroomCoverage.summarize(currentDaySchedules, selectedWeek, if (weekLoaded) null else selectedDay, selectedClassroomName)
     }
 
     val filteredRooms = remember(summaryRooms, searchQuery, onlyFree, minSpan) {
@@ -359,7 +366,8 @@ fun ClassroomsScreen(
         }
     }
 
-    val allDayFree = summaryRooms.count { it.occupiedCount == 0 }
+    val allDayFree = summaryRooms.count { it.allFree }
+    val unknownRoomCount = summaryRooms.count { it.unknownDays.isNotEmpty() }
     val studyable = summaryRooms.count { it.ranges.any { range -> range.span >= 2 } }
 
     val dayLabel = WEEKDAY_TEXTS.getOrNull(selectedDay - 1) ?: ""
@@ -420,7 +428,7 @@ fun ClassroomsScreen(
                         selectedDay = day
                         coroutineScope.launch { queryDay() }
                     },
-                    onQuery = { coroutineScope.launch { queryDay() } },
+                    onQuery = { coroutineScope.launch { queryDay(force=true) } },
                     onToday = {
                         selectedWeek = (prefs?.currentTeachingWeek ?: selectedWeek)
                             .coerceIn(weeks.firstOrNull() ?: 1, weeks.lastOrNull() ?: 26)
@@ -430,6 +438,21 @@ fun ClassroomsScreen(
                         coroutineScope.launch { queryDay() }
                     },
                     onLoadWeek = { coroutineScope.launch { loadWeek() } }
+                )
+            }
+
+            item {
+                val currentRequest = studyRequest(selectedDay)
+                val verifiedSchedule = schedule?.takeIf { !sessionExpired && prefs?.sessionExpired != true && studyRequests[selectedDay] == currentRequest }
+                StudyRecommendationPanel(
+                    source=studySource, schedule=verifiedSchedule, week=selectedWeek, day=selectedDay,
+                    campus=areas.firstOrNull{it.id==selectedArea}?.name.orEmpty(),building=buildingName,
+                    loading=isLoadingSchedule||isWeekLoading,syncing=isSyncing,queriedAt=studyFetchedAt[selectedDay] ?: 0L,
+                    onRefresh={coroutineScope.launch {syncManager.syncAll(manual=true)}},
+                    onResult={result,source->
+                        if (com.glassous.betterhrbust.core.util.StudyWatchPreviewRegistry.publish(result,source,
+                            studyFetchedAt[selectedDay] ?: 0L)) com.glassous.betterhrbust.widget.TimetableWidgetUpdater.refreshAsync()
+                    }
                 )
             }
 
@@ -444,18 +467,15 @@ fun ClassroomsScreen(
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (buildingName.isNotBlank()) BadgePill(buildingName)
-                    if (selectedWeek > 0) BadgePill("第 $selectedWeek 周")
-                    if (dayLabel.isNotBlank()) BadgePill("$dayLabel${schedule?.date?.let { "（$it）" } ?: ""}")
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = if (summaryRooms.isEmpty()) "" else
-                            "共 ${summaryRooms.size} 间 · 整天无课 $allDayFree · 可自习 $studyable",
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (buildingName.isNotBlank()) BadgePill(buildingName)
+                        if (selectedWeek > 0) BadgePill("第 $selectedWeek 周")
+                        if (dayLabel.isNotBlank()) BadgePill("$dayLabel${currentDaySchedules[selectedDay]?.date?.let { "（$it）" } ?: ""}")
+                    }
+                    if (summaryRooms.isNotEmpty()) Text(
+                        text = "共 ${summaryRooms.size} 间 · ${if (weekLoaded) "整周无课" else "整日无课"} $allDayFree · 可自习 $studyable" +
+                            (if (unknownRoomCount > 0) " · 数据未齐 $unknownRoomCount" else ""),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -782,7 +802,7 @@ private fun FilterChipRow(
 
 @Composable
 private fun ClassroomMatrix(
-    rooms: List<RoomSummary>,
+    rooms: List<ClassroomCoverageSummary>,
     day: Int,
     showMoreCount: Int,
     onShowMore: () -> Unit
@@ -793,7 +813,7 @@ private fun ClassroomMatrix(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "占用标记：● 课程 / 考试 / 其它，浅绿为可自习",
+            text = "占用标记：● 课程 / 考试 / 其它，浅绿为空闲，灰框为未查",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -842,7 +862,7 @@ private fun ClassroomMatrix(
 /** 宽屏矩阵：教室首列固定宽度，小节列按可用宽度均分 */
 @Composable
 private fun MatrixTable(
-    rooms: List<RoomSummary>,
+    rooms: List<ClassroomCoverageSummary>,
     day: Int,
     sectionCellSize: Dp,
     occupiedColor: Color,
@@ -893,6 +913,7 @@ private fun MatrixTable(
                         text = buildString {
                             append(item.room.roomType.ifBlank { "类型未知" })
                             if (item.room.seats > 0) append(" · ${item.room.seats}座")
+                            if (day !in item.knownDays) append(" · 未查")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -901,17 +922,19 @@ private fun MatrixTable(
                     )
                 }
                 (1..ClassroomScheduleLogic.SECTION_COUNT).forEach { section ->
-                    val occupancy = occupancyAt(item.room, day, section)
+                    val known = day in item.knownDays
+                    val occupancy = if (known) occupancyAt(item.room, day, section) else null
                     Box(
                         modifier = Modifier
                             .padding(1.dp)
                             .size(sectionCellSize)
                             .height(28.dp)
                             .background(
-                                color = if (occupancy == null) freeColor else occupiedColor,
+                                color = when { !known -> MaterialTheme.colorScheme.surfaceContainerLowest; occupancy == null -> freeColor; else -> occupiedColor },
                                 shape = MaterialTheme.shapes.extraSmall
                             )
-                            .border(0.5.dp, borderColor, MaterialTheme.shapes.extraSmall),
+                            .border(0.5.dp, borderColor, MaterialTheme.shapes.extraSmall)
+                            .semantics { contentDescription = "${item.room.name} 第${section}节 ${if (!known) "未查" else if (occupancy == null) "空闲" else "占用"}" },
                         contentAlignment = Alignment.Center
                     ) {
                         if (occupancy != null) {
@@ -931,7 +954,7 @@ private fun MatrixTable(
 /** 窄屏卡片：每间教室 12 个小节铺满一行，不需要横向滚动 */
 @Composable
 private fun MatrixCards(
-    rooms: List<RoomSummary>,
+    rooms: List<ClassroomCoverageSummary>,
     day: Int,
     occupiedColor: Color,
     freeColor: Color
@@ -954,6 +977,7 @@ private fun MatrixCards(
                         text = buildString {
                             append(item.room.roomType.ifBlank { "类型未知" })
                             if (item.room.seats > 0) append(" · ${item.room.seats}座")
+                            if (day !in item.knownDays) append(" · 未查")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -966,15 +990,18 @@ private fun MatrixCards(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     (1..ClassroomScheduleLogic.SECTION_COUNT).forEach { section ->
-                        val occupancy = occupancyAt(item.room, day, section)
+                        val known = day in item.knownDays
+                        val occupancy = if (known) occupancyAt(item.room, day, section) else null
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(18.dp)
                                 .background(
-                                    color = if (occupancy == null) freeColor else occupiedColor,
+                                    color = when { !known -> MaterialTheme.colorScheme.surfaceContainerLowest; occupancy == null -> freeColor; else -> occupiedColor },
                                     shape = MaterialTheme.shapes.extraSmall
-                                ),
+                                )
+                                .then(if (!known) Modifier.border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.extraSmall) else Modifier)
+                                .semantics { contentDescription = "${item.room.name} 第${section}节 ${if (!known) "未查" else if (occupancy == null) "空闲" else "占用"}" },
                             contentAlignment = Alignment.Center
                         ) {
                             if (occupancy != null) {
@@ -1026,7 +1053,7 @@ private fun occupancyColor(type: String): Color = when (type) {
  * ------------------------------------------------------------------ */
 
 @Composable
-private fun RoomFreeRow(item: RoomSummary) {
+private fun RoomFreeRow(item: ClassroomCoverageSummary) {
     val hasFreeSlot = item.labels.isNotEmpty()
     val containerColor = if (hasFreeSlot) {
         MaterialTheme.colorScheme.secondaryContainer
@@ -1068,6 +1095,7 @@ private fun RoomFreeRow(item: RoomSummary) {
                         append(item.room.roomType.ifBlank { "类型未知" })
                         if (item.room.seats > 0) append(" · ${item.room.seats} 座")
                         if (item.occupiedCount > 0) append(" · 已排 ${item.occupiedCount} 节")
+                        if (item.unknownDays.isNotEmpty()) append(" · ${item.unknownDays.size} 天未查")
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = metaColor,
@@ -1079,7 +1107,7 @@ private fun RoomFreeRow(item: RoomSummary) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (item.labels.isEmpty()) {
                     Text(
-                        text = "已排满",
+                        text = when { item.longestSlot > 0 -> "有空档，最长 ${item.longestSlot} 节"; item.unknownDays.isNotEmpty() -> "占用未查"; else -> "已排满" },
                         style = MaterialTheme.typography.labelMedium,
                         color = metaColor
                     )

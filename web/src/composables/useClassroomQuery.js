@@ -17,11 +17,8 @@ import { registerDataCacheCleaner } from '@/composables/dataCacheBridge.js';
 import { storageGetItem, storageSetItem, storageRemoveItem } from '@/services/storage.js';
 import {
   DAY_COUNT,
-  SECTION_COUNT,
-  dayFreeRanges,
-  findFreeSlots,
-  formatSlot,
-  normalizeOccupancy
+  classroomResponseError,
+  summarizeClassroomCoverage
 } from '@/services/academic/classroomSchedule.js';
 
 const CACHE_KEY = 'better_hrbust_cache_classroom_options';
@@ -206,61 +203,14 @@ const weekLoaded = computed(() => {
   return Array.from({ length: DAY_COUNT }, (_, i) => prefix + (i + 1)).every(key => Boolean(schedules[key]));
 });
 
-/** 整周合并后的教室列表；未加载整周时退化为当天 */
-const mergedRooms = computed(() => {
-  const prefix = currentPrefix();
-  if (!prefix) return [];
-
-  if (!weekLoaded.value) {
-    return currentSchedule.value?.rooms || [];
-  }
-
-  const byId = new Map();
-  for (let day = 1; day <= DAY_COUNT; day += 1) {
-    const daySchedule = schedules[prefix + day];
-    for (const room of daySchedule?.rooms || []) {
-      const key = room.id || room.name;
-      if (!byId.has(key)) byId.set(key, { ...room, occupancy: [] });
-      byId.get(key).occupancy.push(...(room.occupancy || []));
-    }
-  }
-  return [...byId.values()];
-});
-
-/**
- * 教室 + 空闲时段汇总
- *
- * 单日模式只在「这一天」内扫描，避免未查询的日子被误判为整天空闲；
- * 整周模式才按 7 天合并统计。
- */
+/** 逐间教室保留完整占用表证据；七天请求成功不代表每间教室都有七天数据。 */
 const summaryRooms = computed(() => {
-  const weekScope = weekLoaded.value;
-  const day = selectedDay.value;
-
-  const list = mergedRooms.value.map(room => {
-    const occupancy = normalizeOccupancy(room.occupancy || [], { dayCount: DAY_COUNT, sectionCount: SECTION_COUNT });
-    // 统一保留最短 1 节的空档，具体展示多少连续节由页面的筛选条件决定
-    const freeSlots = weekScope
-      ? findFreeSlots(occupancy, { minSpan: 1 })
-      : dayFreeRanges(occupancy, day, { minSpan: 1 });
-    const freeSpan = freeSlots.reduce((sum, slot) => sum + slot.span, 0);
-    const occupiedCount = occupancy.reduce((sum, item) => sum + item.span, 0);
-
-    return {
-      ...room,
-      freeSlots,
-      freeSlotLabels: freeSlots.map(formatSlot),
-      freeSpan,
-      occupiedCount
-    };
-  });
-
-  // 空闲时间多的排前面，占用少的优先，最后按名称稳定排序
-  return list.sort((a, b) => {
-    if (b.freeSpan !== a.freeSpan) return b.freeSpan - a.freeSpan;
-    if (a.occupiedCount !== b.occupiedCount) return a.occupiedCount - b.occupiedCount;
-    return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
-  });
+  const prefix=currentPrefix();
+  if (!prefix) return [];
+  const entries = weekLoaded.value
+    ? Array.from({length:DAY_COUNT},(_,i)=>({day:i+1,schedule:schedules[prefix+(i+1)]}))
+    : [{day:selectedDay.value,schedule:currentSchedule.value}];
+  return summarizeClassroomCoverage(entries,selectedWeek.value,weekLoaded.value?0:selectedDay.value);
 });
 
 /** 当前结果里「有连续 2 节以上空档、可用于自习」的教室数量 */
@@ -269,7 +219,7 @@ const freeRoomCount = computed(
 );
 
 /** 本周（或当天）完全没有排课的教室数量 */
-const allDayFreeCount = computed(() => summaryRooms.value.filter(room => room.occupiedCount === 0).length);
+const allDayFreeCount = computed(() => summaryRooms.value.filter(room => room.occupiedCount === 0 && room.unknownDays.length === 0 && room.knownDays.length > 0).length);
 
 const selectedBuildingName = computed(() => {
   return buildings.value.find(item => item.id === selectedBuilding.value)?.name
@@ -415,15 +365,17 @@ function selectDay(day) {
 
 /** 单日查询（内部函数，不带加载态） */
 async function fetchDay(day) {
-  const key = scheduleKey(selectedBuilding.value, selectedWeek.value, day);
+  const area = selectedArea.value;
+  const buildingId = selectedBuilding.value;
+  const week = selectedWeek.value;
+  const buildingName = buildings.value.find(item => item.id === buildingId)?.name || '';
+  const key = scheduleKey(buildingId, week, day);
   if (schedules[key]) return schedules[key];
 
-  const data = await academicApi.getClassroomDaySchedule({
-    aid: selectedArea.value,
-    buildingId: selectedBuilding.value,
-    week: selectedWeek.value,
-    day
-  });
+  const data = await academicApi.getClassroomDaySchedule({ aid: area, buildingId, week, day });
+  if (area !== selectedArea.value || buildingId !== selectedBuilding.value || week !== selectedWeek.value) return null;
+  const mismatch = classroomResponseError(data,{week,day,buildingName});
+  if (mismatch) throw new Error(mismatch);
   schedules[key] = data;
   lastLoadedAt.value = Date.now();
   return data;

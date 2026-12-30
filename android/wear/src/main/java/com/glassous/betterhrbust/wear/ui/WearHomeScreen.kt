@@ -103,6 +103,19 @@ fun WearHomeScreen(
                     }
                 }
 
+                if (snapshot != null && snapshot.hasCurrentStudyRecommendation(nowEpochMs)) {
+                    item(key="study_recommendation") {
+                        Card(onClick={}) {
+                            Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                                Text("手机查到的自习室",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(snapshot.studyRoom,fontSize=15.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text(snapshot.studyTime,fontSize=12.sp)
+                                Text("到达后确认开放",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
                 if (snapshot != null && snapshot.today.isNotEmpty()) {
                     item(key = "today_header") {
                         ListHeader {

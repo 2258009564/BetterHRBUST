@@ -803,6 +803,7 @@ function parseScheduleHeading(doc, fallbackDay) {
     buildingName: semesterMatch ? semesterMatch[2].trim() : head,
     week,
     day: day || fallbackDay || 0,
+    dayVerified: day>0&&week>0&&Boolean(date),
     date
   };
 }
@@ -845,6 +846,8 @@ export function parseClassroomDaySchedule(html, fallbackDay = 0) {
         examCapacity: Number(cellText(cells[3])) || null,
         deskType: cellText(cells[4]),
         roomType: cellText(cells[5]),
+        occupancyVerified: nested?.rows?.[0]?.cells?.length===12 && nested?.rows?.[1]?.cells?.length===12 &&
+          Array.from(nested.rows[1].cells).every(c=>c.colSpan===1&&c.rowSpan===1),
         occupancy: parseNestedOccupancy(nested, meta.day || fallbackDay)
       });
     });

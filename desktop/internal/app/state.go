@@ -465,7 +465,7 @@ func New(opts Options) *State {
 	}
 	s := &State{
 		runAsync:        runAsync,
-		Classroom:       ClassroomState{MinSpan: academic.ClassroomMinFreeSpan},
+		Classroom:       ClassroomState{MinSpan: academic.ClassroomMinFreeSpan, StudyMinIndex: 1, StudyBufferIndex: 2},
 		Feedback:        FeedbackState{Draft: feedback.Payload{Anonymous: true}},
 		FeedbackClient:  feedback.NewClient(""),
 		UpdateClient:    update.NewClient(""),

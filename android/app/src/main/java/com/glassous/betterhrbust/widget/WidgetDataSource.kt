@@ -35,7 +35,11 @@ data class WidgetSnapshot(
     val upcomingExams: List<com.glassous.betterhrbust.core.model.ExamItem> = emptyList(),
     val scheduleChangeCount: Int = 0,
     val scheduleChangesUnread: Boolean = false,
-    val scheduleChangePreview: String = ""
+    val scheduleChangePreview: String = "",
+    val studyRoom: String = "",
+    val studyTime: String = "",
+    val studyQueriedAt: Long = 0L,
+    val studyExpiresAt: Long = 0L
 ) {
     val isHolidayEgg: Boolean get() = semesterCoursesFinished && !hasUpcomingExams
 }
@@ -149,6 +153,7 @@ object WidgetDataSource {
         }
         val hasExams=com.glassous.betterhrbust.core.util.ScheduleAdvance.hasUpcomingExams(exams)
         val winter=com.glassous.betterhrbust.core.util.ScheduleAdvance.isWinterOn(date)
+        val preview=com.glassous.betterhrbust.core.util.StudyWatchPreviewRegistry.visible(changeScope,table,overrides,exams,System.currentTimeMillis())
         val currentPrefs = app.preferencesManager.preferencesFlow.first()
         if (currentPrefs.username != prefs.username || currentPrefs.studentId != prefs.studentId ||
             currentPrefs.lastLoginAt != prefs.lastLoginAt || currentPrefs.currentSemesterId != prefs.currentSemesterId ||
@@ -170,7 +175,9 @@ object WidgetDataSource {
             upcomingExams = exams.filter { it.isUpcoming },
             scheduleChangeCount = officialChanges.size,
             scheduleChangesUnread = officialChanges.isNotEmpty() && changeJournal?.read == false,
-            scheduleChangePreview = changePreview
+            scheduleChangePreview = changePreview,
+            studyRoom=preview?.room.orEmpty(),studyTime=preview?.time.orEmpty(),
+            studyQueriedAt=preview?.queriedAt ?: 0L,studyExpiresAt=preview?.expiresAt ?: 0L
         )
     }
 }

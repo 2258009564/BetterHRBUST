@@ -82,7 +82,8 @@ data class TimetableResult(
     // Only populated when both actual school tables were retrieved in the same run.
     val officialPairToken: String = "",
     val verifiedBaseCells: List<TimetableCell>? = null,
-    val officialJournal: OfficialScheduleJournal? = null
+    val officialJournal: OfficialScheduleJournal? = null,
+    val studyPairConfirmed: Boolean = false
 )
 
 @Serializable
@@ -404,7 +405,9 @@ data class ClassroomRoom(
     val seats: Int = 0,
     val roomType: String = "",
     val deskType: String = "",
-    val occupancy: List<ClassroomOccupancy> = emptyList()
+    val occupancy: List<ClassroomOccupancy> = emptyList(),
+    val scheduleCapacity: Int = 0,
+    val occupancyVerified: Boolean = false
 )
 
 /** 按周查询结果：一栋教学楼 × 一个周次 × 一个星期 × 12 小节 */
@@ -415,7 +418,8 @@ data class ClassroomDaySchedule(
     val week: Int = 0,
     val day: Int = 0,
     val date: String = "",
-    val rooms: List<ClassroomRoom> = emptyList()
+    val rooms: List<ClassroomRoom> = emptyList(),
+    val dayVerified: Boolean = false
 )
 
 @Serializable
