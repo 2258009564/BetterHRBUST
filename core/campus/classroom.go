@@ -180,6 +180,11 @@ func ParseClassroomDaySchedule(rawHTML string, fallbackDay int) ClassroomDaySche
 		}
 		id := strings.TrimPrefix(strings.TrimSpace(attrOf(row, "id")), "tr")
 		nested := queryFirst(cells[6], "table")
+		verified := verifiedOccupancyGrid(nested)
+		known := make([]int, 0, 1)
+		if schedule.DayVerified && verified {
+			known = append(known, effectiveDay)
+		}
 		schedule.Rooms = append(schedule.Rooms, academic.ClassroomRoom{
 			ID:                id,
 			Name:              name,
@@ -189,7 +194,8 @@ func ParseClassroomDaySchedule(rawHTML string, fallbackDay int) ClassroomDaySche
 			DeskType:          collapseSpace(nodeText(cells[4])),
 			RoomType:          collapseSpace(nodeText(cells[5])),
 			Occupancy:         parseNestedOccupancy(nested, effectiveDay),
-			OccupancyVerified: verifiedOccupancyGrid(nested),
+			OccupancyVerified: verified,
+			KnownDays:         known,
 		})
 	}
 	return schedule
@@ -362,6 +368,10 @@ func AggregateClassroomWeekSchedule(days []ClassroomDaySchedule) ([]academic.Cla
 			if !ok {
 				copied := room
 				copied.Occupancy = append([]academic.ClassroomOccupancy(nil), room.Occupancy...)
+				copied.KnownDays = make([]int, 0, 7)
+				if academic.RoomDayKnown(room, day.Day) {
+					copied.KnownDays = append(copied.KnownDays, day.Day)
+				}
 				byKey[key] = &copied
 				order = append(order, key)
 				continue
@@ -382,6 +392,9 @@ func AggregateClassroomWeekSchedule(days []ClassroomDaySchedule) ([]academic.Cla
 				existing.RoomType = room.RoomType
 			}
 			existing.Occupancy = append(existing.Occupancy, room.Occupancy...)
+			if academic.RoomDayKnown(room, day.Day) && !academic.RoomDayKnown(*existing, day.Day) {
+				existing.KnownDays = append(existing.KnownDays, day.Day)
+			}
 		}
 	}
 
@@ -454,7 +467,14 @@ func (s *Service) ClassroomDaySchedule(
 	if err := checkUrupError(resp.HTML); err != nil {
 		return ClassroomDaySchedule{}, err
 	}
-	return ParseClassroomDaySchedule(resp.HTML, day), nil
+	schedule := ParseClassroomDaySchedule(resp.HTML, day)
+	if !schedule.DayVerified && len(schedule.Rooms) == 0 {
+		return ClassroomDaySchedule{}, fmt.Errorf("教务未返回教室占用表")
+	}
+	if schedule.DayVerified && (schedule.Day != day || schedule.Week != week) {
+		return ClassroomDaySchedule{}, fmt.Errorf("教务返回第%d周周%d，与所选第%d周周%d不符", schedule.Week, schedule.Day, week, day)
+	}
+	return schedule, nil
 }
 
 // ClassroomWeekSchedule 并发拉取第 week 周周一至周日（1~7）整楼占用，并聚合生成每周汇总。

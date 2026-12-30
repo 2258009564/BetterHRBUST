@@ -1,11 +1,16 @@
 import { semesterOn, teachingWeekOn } from '../src/utils/schoolCalendar.js';
 import { normalizeCancelledCourse, normalizeCustomCourse, normalizeTimetableReschedule } from '../src/utils/timetableOverrides.js';
-import { termScope, getOverlayScope, recordForScope, visibleOverrides, replaceScopedOverride, removeScopedOverride } from '../src/utils/termScopedOverrides.js';
+import * as termOverrides from '../src/utils/termScopedOverrides.js';
+import * as officialSchedule from '../src/utils/officialScheduleChanges.js';
+import { ACADEMIC_BASE_KEY, OFFICIAL_ACADEMIC_BASE, isATrustBase, subscribeAcademicBase } from '../src/services/academic/base.js';
+import { splitCourseCellFields } from '../src/utils/courseCell.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { ref, reactive, computed } from 'vue';
-const A='2401234567', B='2407654321';
+const A='sample-a', B='sample-b'; // deliberately synthetic accounts, not student numbers
+const fixtureTime='2026-11-02T04:00:00Z';
+class FixtureDate extends Date { constructor(...args) { super(...(args.length ? args : [fixtureTime])); } static now() { return Date.parse(fixtureTime); } }
 const ids={ [A]:'101', [B]:'202' };
 const store=new Map([['saved_student_number',B],['better_hrbust_has_session','true'],
  ['better_hrbust_cached_profile',JSON.stringify({studentNumber:A,internalId:ids[A],realName:'测试甲'})],
@@ -16,22 +21,23 @@ const profile = owner => ({studentNumber:owner,realName:owner===A?'测试甲':'�
 const api={
  login:async username=>{server=wrongIdentity?A:username;return {success:true};},
  logout:async()=>{server='';},
- getStudentContext:async()=>({studentId:ids[server],year:'2026',term:'1',courses:[]}),
+ getStudentContext:async()=>({studentId:ids[server],year:'2026',term:'2',courses:[]}),
  getPersonalInfo:async()=>profile(server),
  getScores:()=>{const owner=server;if(hold){const {promise,resolve}=Promise.withResolvers();hold.resolve=resolve;return promise;}return Promise.resolve({scores:[{courseName:owner+'课程'}]});},
  getCurriculumPlan:async()=>({groups:[]}),getExams:async()=>[],
- getCalendarInfo:async()=>({notices:[]}),getTimetable:async()=>({cells:[],unarranged:[]})
+ getCalendarInfo:async()=>({notices:[]}),getTimetable:async()=>({completeGrid:true,cells:[],unarranged:[]})
 };
-const env={ref,reactive,computed,academicApi:api,Date,console,
+const env={ref,reactive,computed,academicApi:api,Date:FixtureDate,console,
  storageGetItem:key=>store.get(key)||null,storageSetItem:(key,value)=>store.set(key,String(value)),storageRemoveItem:key=>store.delete(key),
  saveCredential:(username,password)=>store.set('better_hrbust_saved_credential',JSON.stringify({username,password})),
  clearCredential:()=>store.delete('better_hrbust_saved_credential'),
- termScope,getOverlayScope,recordForScope,visibleOverrides,replaceScopedOverride,removeScopedOverride,
+ ...termOverrides,...officialSchedule,ACADEMIC_BASE_KEY,OFFICIAL_ACADEMIC_BASE,isATrustBase,subscribeAcademicBase,splitCourseCellFields,
+ schoolDateKey:(date=new FixtureDate())=>officialSchedule.schoolDateKey(date),
  normalizeCancelledCourse,normalizeCustomCourse,normalizeTimetableReschedule,
  registerDataCacheCleaner:fn=>cleaners.push(fn),clearRegisteredDataCaches:options=>cleaners.forEach(fn=>fn(options)),registerCourseColors:()=>{}};
 function load(file, additions={}) {
  const source=readFileSync(new URL('../src/composables/'+file,import.meta.url),'utf8').replace(/^import[\s\S]*?;\r?\n/gm,'').replace(/^export /gm,'');
- const context=vm.createContext({ semesterOn, teachingWeekOn,...env,...additions});vm.runInContext(source,context);return context;
+ const context=vm.createContext({ semesterOn:(date=new FixtureDate())=>semesterOn(date), teachingWeekOn:(date=new FixtureDate())=>teachingWeekOn(date),...env,...additions});vm.runInContext(source,context);return context;
 }
 const session=load('useSession.js').useSession();
 const data=load('useAcademicData.js',{useSession:()=>session}).useAcademicData();

@@ -37,7 +37,8 @@ test('room availability distinguishes short gaps from a full day and reveals eve
         if(url.pathname.endsWith('roomschedulequery.jsdo'))return send(options);
         if(url.pathname.endsWith('roomschedule_week.jsdo')){
           served.push(new URLSearchParams(route.request().postData()).get('week'));
-          return send(occupancy);
+          const day=Number(served.at(-1));const label=['周一','周二','周三','周四','周五','周六','周日'][day-1];
+          return send(`<table id="title"><tr><td><div>2026秋B 第18周 ${label}(11-${String(day+1).padStart(2,'0')}) 教室占用维护</div></td></tr></table>`+occupancy);
         }
         const relative=url.pathname==='/classroom'?'index.html':url.pathname.slice(1);
         try{return await route.fulfill({body:await fs.readFile(path.join(dist,relative)),contentType:mime[path.extname(relative)]||'application/octet-stream'});}

@@ -345,7 +345,7 @@ func (s *Classroom) CycleFocus(delta int) bool {
 func (s *Classroom) FocusCount() int { return int(classroomPaneCount) }
 
 func (s *Classroom) Keys() []key.Binding {
-	return []key.Binding{s.keys.Area, s.keys.Building, s.keys.PrevWeek, s.keys.NextWeek, s.keys.Day, s.keys.Span, s.keys.Refresh, s.keys.Study}
+	return []key.Binding{s.keys.Area, s.keys.Building, s.keys.PrevWeek, s.keys.NextWeek, s.keys.Day, s.keys.Span, s.keys.Refresh, s.keys.Study, s.keys.Open}
 }
 
 func (s *Classroom) View() string {
@@ -354,6 +354,9 @@ func (s *Classroom) View() string {
 		return s.renderStudy(th)
 	}
 	if s.Width < 64 || s.Height < 14 {
+		if s.focus.Is(int(paneClassroomDetail)) {
+			return s.renderDetail(th, s.Width, s.Height)
+		}
 		return s.renderList(th, s.Width, s.Height)
 	}
 	widths := components.ColumnWidths(s.Width-1, []int{5, 4})
@@ -396,10 +399,18 @@ func (s *Classroom) renderList(th theme.Theme, width, height int) string {
 		start, end := s.win.Range(len(s.summaries))
 		rows := make([][]string, 0, end-start)
 		for _, r := range s.summaries[start:end] {
-			preview := "满课"
+			preview := "无连堂"
+			if len(r.UnknownDays) > 0 {
+				preview = "未查完整"
+			} else if r.OccupiedCount == r.ConfirmedDays*academic.ClassroomSectionCount {
+				preview = "满课"
+			}
 			if len(r.FreeSlotLabels) > 0 {
 				n := minInt(2, len(r.FreeSlotLabels))
 				preview = strings.Join(r.FreeSlotLabels[:n], " / ")
+				if len(r.UnknownDays) > 0 {
+					preview += " · 部分未查"
+				}
 			}
 			seats := "—"
 			if r.Seats > 0 {
@@ -427,10 +438,16 @@ func (s *Classroom) renderList(th theme.Theme, width, height int) string {
 }
 
 func (s *Classroom) renderDetail(th theme.Theme, width, height int) string {
-	if s.win.Cursor < 0 || s.win.Cursor >= len(s.summaries) {
+	if s.loading || s.errText != "" || s.win.Cursor < 0 || s.win.Cursor >= len(s.summaries) {
+		message := "选择左侧教室查看 7×12 节占用详情"
+		if s.loading {
+			message = "正在读取教室占用…"
+		} else if s.errText != "" {
+			message = "查询未成功，按 r 重试"
+		}
 		return components.Card{
 			Icon: th.Glyphs.Icons.Courses, Title: "教室详情",
-			Body:    th.SubtleStyle().Render("选择左侧教室查看 7×12 节空闲详情"),
+			Body:    th.SubtleStyle().Render(message),
 			Focused: s.focus.Is(int(paneClassroomDetail)), Width: width, Height: height,
 		}.Render(th)
 	}
@@ -440,7 +457,7 @@ func (s *Classroom) renderDetail(th theme.Theme, width, height int) string {
 		th.Heading().Render(components.Truncate(room.Name, inner)),
 		th.SubtleStyle().Render(fmt.Sprintf("座位 %d · 排课 %d · 考场 %d · %s",
 			room.Seats, room.ScheduleCapacity, room.ExamCapacity, orDefault(room.RoomType, "教室"))),
-		th.SubtleStyle().Render(fmt.Sprintf("本周空闲 %d 小节 · 已占 %d 小节", room.FreeSpan, room.OccupiedCount)),
+		th.SubtleStyle().Render(fmt.Sprintf("确认空闲 %d 节 · 已占 %d 节 · 未查 %d 天", room.FreeSpan, room.OccupiedCount, len(room.UnknownDays))),
 		"",
 	}
 
@@ -453,6 +470,9 @@ func (s *Classroom) renderDetail(th theme.Theme, width, height int) string {
 		for _, seg := range segs {
 			end := seg.Section + seg.Span - 1
 			tag := "空"
+			if seg.State == academic.ClassroomCellUnknown {
+				tag = "未查"
+			}
 			if seg.State == academic.ClassroomCellOccupied {
 				tag = orDefault(seg.Label, "占")
 			}
@@ -471,6 +491,7 @@ func (s *Classroom) renderDetail(th theme.Theme, width, height int) string {
 		Icon:     th.Glyphs.Icons.Courses,
 		Title:    "教室占用详情",
 		Subtitle: fmt.Sprintf("%d / %d", s.win.Cursor+1, len(s.summaries)),
+		Footer:   "Tab 返回列表",
 		Body:     strings.Join(lines, "\n"),
 		Focused:  s.focus.Is(int(paneClassroomDetail)),
 		Width:    width,

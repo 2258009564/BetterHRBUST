@@ -333,6 +333,19 @@ struct ClassroomsDayResponse: Equatable {
     var date = ""
     var dayVerified = false
     var rooms: [ClassroomRoom] = []
+
+    /// A different date heading or a truncated grid must never produce a free-room claim.
+    func roomsForDay(week expectedWeek: Int, day expectedDay: Int, building expectedBuilding: String? = nil) -> [ClassroomRoom] {
+        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression) }
+        let matchingBuilding = expectedBuilding.map { normalized($0) == normalized(buildingName) } ?? true
+        let confirmed = dayVerified && week == expectedWeek && day == expectedDay && matchingBuilding
+        return rooms.map { room in
+            var entry = room
+            entry.occupancyVerified = confirmed && room.occupancyVerified == true
+            if entry.occupancyVerified != true { entry.occupancy = [] }
+            return entry
+        }
+    }
 }
 struct StudyClassroomQueryKey: Equatable {
     let epoch: Int

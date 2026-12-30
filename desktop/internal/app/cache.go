@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/Glassous/BetterHRBUST/core/academic"
 	"github.com/Glassous/BetterHRBUST/core/campus"
 	"github.com/Glassous/BetterHRBUST/core/model"
 	"github.com/Glassous/BetterHRBUST/core/store"
@@ -135,6 +136,45 @@ func (s *State) persistPortalArticle(id string, detail campus.PortalArticleDetai
 	s.persistCache(model.KeyCachePortal, s.portalCache)
 }
 
+// 改版前缓存只有占用数组，没有逐房逐日完整性证明。用原始日表重建，不信任旧空闲汇总。
+func restoreClassroomCoverage(schedule campus.ClassroomWeekSchedule, building string, week int) campus.ClassroomWeekSchedule {
+	days := append([]campus.ClassroomDaySchedule(nil), schedule.Days...)
+	for index := range days {
+		day := &days[index]
+		day.Rooms = append([]academic.ClassroomRoom(nil), day.Rooms...)
+		verifiedHeading := day.DayVerified && day.Day >= 1 && day.Day <= 7 && day.Week == week && day.BuildingName == building
+		for i := range day.Rooms {
+			room := &day.Rooms[i]
+			room.KnownDays = make([]int, 0, 1)
+			if verifiedHeading && room.OccupancyVerified {
+				room.KnownDays = append(room.KnownDays, day.Day)
+			}
+		}
+	}
+	rooms, _ := campus.AggregateClassroomWeekSchedule(days)
+	// Very old caches may lack daily rows; retain their room names as unknown rather than falsely advertise free periods.
+	key := func(room academic.ClassroomRoom) string {
+		if room.ID != "" {
+			return room.ID
+		}
+		return room.Name
+	}
+	known := map[string]bool{}
+	for _, room := range rooms {
+		known[key(room)] = true
+	}
+	for _, room := range schedule.Rooms {
+		if !known[key(room)] {
+			room.KnownDays = make([]int, 0)
+			rooms = append(rooms, room)
+			known[key(room)] = true
+		}
+	}
+	schedule.Days, schedule.Rooms = days, rooms
+	schedule.Summaries = academic.SummarizeClassrooms(rooms, academic.ClassroomScheduleOptions{})
+	return schedule
+}
+
 // restoreCachedLoads 启动时把上次成功拉取的现拉数据恢复为「离线缓存」态：
 // 页面立即有数据可看，刷新成功后 Stale 清除；网络失败保留缓存值并提示。
 func (s *State) restoreCachedLoads() {
@@ -159,15 +199,17 @@ func (s *State) restoreCachedLoads() {
 				break
 			}
 		}
-		if buildingIdx >= 0 {
-			cs.Building = buildingIdx
-			for i, week := range cs.Options.Value.Weeks {
-				if week.ID == schedule.Week {
-					cs.Week = i
-					break
-				}
+		weekIdx := -1
+		for i, option := range cs.Options.Value.Weeks {
+			if option.ID == schedule.Week {
+				weekIdx = i
+				break
 			}
-			cs.Schedule.Value, cs.Schedule.Ready, cs.Schedule.Stale = schedule.Schedule, true, true
+		}
+		if buildingIdx >= 0 && weekIdx >= 0 && cs.Area >= 0 && cs.Area < len(cs.Options.Value.Areas) && cs.Options.Value.Areas[cs.Area].ID == schedule.AreaID {
+			cs.Building, cs.Week = buildingIdx, weekIdx
+			restored := restoreClassroomCoverage(schedule.Schedule, cs.Buildings.Value.Buildings[buildingIdx].Name, schedule.Week)
+			cs.Schedule.Value, cs.Schedule.Ready, cs.Schedule.Stale = restored, true, true
 		}
 	}
 	if tasks, ok := readCache[[]campus.EvaluationTask](s, model.KeyCacheEvaluationTasks); ok {

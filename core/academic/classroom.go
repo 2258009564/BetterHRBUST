@@ -20,6 +20,7 @@ const (
 const (
 	ClassroomCellFree     = "free"
 	ClassroomCellOccupied = "occupied"
+	ClassroomCellUnknown  = "unknown"
 )
 
 // ClassroomOccupancy 表示一条教室占用记录（day: 1=周一..7=周日，start: 小节 1..12，span: 连续节数）。
@@ -66,6 +67,8 @@ type ClassroomRoom struct {
 	RoomType          string               `json:"roomType"`
 	Occupancy         []ClassroomOccupancy `json:"occupancy"`
 	OccupancyVerified bool                 `json:"occupancyVerified,omitempty"`
+	// KnownDays 记录已核实完整占用的日期。nil 仅兼容旧的纯逻辑完整矩阵入参；空数组表示没有任何已查日。
+	KnownDays []int `json:"knownDays"`
 }
 
 // ClassroomRoomSummary 是汇总后的教室视图（含分段矩阵、空闲时段与占用统计）。
@@ -76,6 +79,8 @@ type ClassroomRoomSummary struct {
 	FreeSlotLabels []string                `json:"freeSlotLabels"`
 	FreeSpan       int                     `json:"freeSpan"`
 	OccupiedCount  int                     `json:"occupiedCount"`
+	UnknownDays    []int                   `json:"unknownDays,omitempty"`
+	ConfirmedDays  int                     `json:"confirmedDays"`
 }
 
 var classroomWeekdays = [7]string{"周一", "周二", "周三", "周四", "周五", "周六", "周日"}
@@ -321,66 +326,83 @@ func FormatFreeSlot(slot ClassroomFreeRange) string {
 	return fmt.Sprintf("%s %d-%d 节", dayName, slot.Start, end)
 }
 
-// SummarizeClassrooms 为教室列表补充占用矩阵、空闲时段与占用计数。
+// RoomDayKnown distinguishes an empty verified grid from a missing or incomplete grid.
+func RoomDayKnown(room ClassroomRoom, day int) bool {
+	if day < 1 || day > ClassroomDayCount {
+		return false
+	}
+	if room.KnownDays == nil {
+		return true
+	} // 兼容直接传入完整矩阵的纯计算调用
+	for _, known := range room.KnownDays {
+		if known == day {
+			return true
+		}
+	}
+	return false
+}
+
+func summarizeClassroom(room ClassroomRoom, resolved ClassroomScheduleOptions, dayFilter int) ClassroomRoomSummary {
+	// 缺格或错位表的占用记录没有可靠节次映射，不参与统计。
+	verified := make([]ClassroomOccupancy, 0, len(room.Occupancy))
+	for _, item := range room.Occupancy {
+		if RoomDayKnown(room, item.Day) {
+			verified = append(verified, item)
+		}
+	}
+	normalized := NormalizeClassroomOccupancy(verified, resolved)
+	matrix := BuildClassroomDaySegments(normalized, resolved)
+	occupied := ExpandClassroomOccupancy(normalized)
+	summary := ClassroomRoomSummary{ClassroomRoom: room, Days: matrix, FreeSlots: []ClassroomFreeRange{}, FreeSlotLabels: []string{}}
+	summary.Occupancy = normalized
+	for day := 1; day <= resolved.DayCount; day++ {
+		known := RoomDayKnown(room, day)
+		if !known {
+			matrix[day-1] = []ClassroomDaySegment{{Section: 1, Span: resolved.SectionCount, State: ClassroomCellUnknown, Label: "未查"}}
+		}
+		if dayFilter != 0 && day != dayFilter {
+			continue
+		}
+		if !known {
+			summary.UnknownDays = append(summary.UnknownDays, day)
+			continue
+		}
+		summary.ConfirmedDays++
+		for _, slot := range scanFreeDay(occupied, day, resolved.SectionCount, resolved.MinSpan) {
+			summary.FreeSlots = append(summary.FreeSlots, slot)
+			summary.FreeSlotLabels = append(summary.FreeSlotLabels, FormatFreeSlot(slot))
+			summary.FreeSpan += slot.Span
+		}
+		for section := 1; section <= resolved.SectionCount; section++ {
+			if occupied[OccupancyKey(day, section)] {
+				summary.OccupiedCount++
+			}
+		}
+	}
+	return summary
+}
+
+// SummarizeClassrooms 为教室列表补充占用矩阵、可确认的空闲时段与占用计数。
 func SummarizeClassrooms(rooms []ClassroomRoom, opts ClassroomScheduleOptions) []ClassroomRoomSummary {
 	dayCount, sectionCount, minSpan := resolveClassroomRange(opts, ClassroomMinFreeSpan)
-	resolved := ClassroomScheduleOptions{
-		DayCount:     dayCount,
-		SectionCount: sectionCount,
-		MinSpan:      minSpan,
-	}
+	resolved := ClassroomScheduleOptions{DayCount: dayCount, SectionCount: sectionCount, MinSpan: minSpan}
 	out := make([]ClassroomRoomSummary, 0, len(rooms))
 	for _, room := range rooms {
-		normalized := NormalizeClassroomOccupancy(room.Occupancy, resolved)
-		freeSlots := FindClassroomFreeSlots(normalized, resolved)
-		labels := make([]string, 0, len(freeSlots))
-		freeSpan := 0
-		for _, slot := range freeSlots {
-			labels = append(labels, FormatFreeSlot(slot))
-			freeSpan += slot.Span
-		}
-		roomCopy := room
-		roomCopy.Occupancy = normalized
-		out = append(out, ClassroomRoomSummary{
-			ClassroomRoom:  roomCopy,
-			Days:           BuildClassroomDaySegments(normalized, resolved),
-			FreeSlots:      freeSlots,
-			FreeSlotLabels: labels,
-			FreeSpan:       freeSpan,
-			OccupiedCount:  CountOccupiedSections(normalized, resolved),
-		})
+		out = append(out, summarizeClassroom(room, resolved, 0))
 	}
 	return out
 }
 
-// SummarizeDayClassrooms 仅针对单个星期汇总教室占用与空闲时段（避免将未查询日算作全天空闲）。
+// SummarizeDayClassrooms 仅统计所选日期；详情矩阵仍显示各天真实覆盖状态。
 func SummarizeDayClassrooms(rooms []ClassroomRoom, day int, opts ClassroomScheduleOptions) []ClassroomRoomSummary {
 	_, sectionCount, minSpan := resolveClassroomRange(opts, 1)
-	resolved := ClassroomScheduleOptions{
-		DayCount:     ClassroomDayCount,
-		SectionCount: sectionCount,
-		MinSpan:      minSpan,
+	if day < 1 || day > ClassroomDayCount {
+		return nil
 	}
+	resolved := ClassroomScheduleOptions{DayCount: ClassroomDayCount, SectionCount: sectionCount, MinSpan: minSpan}
 	out := make([]ClassroomRoomSummary, 0, len(rooms))
 	for _, room := range rooms {
-		normalized := NormalizeClassroomOccupancy(room.Occupancy, resolved)
-		freeSlots := ClassroomDayFreeRanges(normalized, day, resolved)
-		labels := make([]string, 0, len(freeSlots))
-		freeSpan := 0
-		for _, slot := range freeSlots {
-			labels = append(labels, FormatFreeSlot(slot))
-			freeSpan += slot.Span
-		}
-		roomCopy := room
-		roomCopy.Occupancy = normalized
-		out = append(out, ClassroomRoomSummary{
-			ClassroomRoom:  roomCopy,
-			Days:           BuildClassroomDaySegments(normalized, resolved),
-			FreeSlots:      freeSlots,
-			FreeSlotLabels: labels,
-			FreeSpan:       freeSpan,
-			OccupiedCount:  CountOccupiedSections(normalized, resolved),
-		})
+		out = append(out, summarizeClassroom(room, resolved, day))
 	}
 	return out
 }

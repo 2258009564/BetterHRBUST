@@ -468,7 +468,7 @@ enum AcademicParsers {
 
     static func freeSlots(rooms: [ClassroomRoom], day: Int, minSpan: Int = 2) -> [FreeClassroomSlot] {
         var result: [FreeClassroomSlot] = []
-        for room in rooms {
+        for room in rooms where room.occupancyVerified == true {
             let busy = Set(room.occupancy.filter { $0.day == day }.flatMap { occ in (occ.start..<(occ.start + occ.span)) })
             var start: Int?
             for period in 1...12 {

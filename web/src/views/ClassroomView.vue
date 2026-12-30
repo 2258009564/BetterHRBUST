@@ -137,6 +137,7 @@
             <UiBadge v-if="dayLabel" variant="outline" size="sm">{{ dayLabel }}{{ currentSchedule?.date ? `（${currentSchedule.date}）` : '' }}</UiBadge>
             <span v-if="currentSchedule" class="num-tabular text-[var(--md-sys-color-on-surface-variant)]">
               共 {{ summaryRooms.length }} 间 · {{ weekLoaded ? '整周无课' : '整日无课' }} {{ allDayFreeCount }} 间 · 可连续自习至少 2 节 {{ freeRoomCount }} 间
+              <template v-if="unknownRoomCount"> · {{ unknownRoomCount }} 间数据未齐</template>
             </span>
             <span v-if="lastLoadedText" class="num-tabular">· 更新于 {{ lastLoadedText }}</span>
             <span>· 数据来自教务「教室时间占用」实时排课</span>
@@ -166,11 +167,12 @@
       <!-- 周课表矩阵 -->
       <UiCard title="教室占用矩阵" body-class="p-0">
         <template #header-action>
-          <div class="flex items-center gap-3 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+          <div class="flex flex-wrap justify-end items-center gap-x-3 gap-y-1 text-xs text-[var(--md-sys-color-on-surface-variant)]">
             <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-rose-500"></span>课程</span>
             <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-500"></span>考试</span>
             <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-sky-500"></span>其它</span>
             <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-[3px] bg-emerald-400/75"></span>空闲</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-[3px] border border-[var(--md-sys-color-outline-variant)]"></span>未查</span>
           </div>
         </template>
 
@@ -413,6 +415,7 @@
                 {{ room.roomType || '类型未知' }}
                 <template v-if="room.seats"> · {{ room.seats }} 座</template>
                 <template v-if="room.occupancy.length"> · 已排 {{ room.occupiedCount }} 节</template>
+                <template v-if="room.unknownDays.length"> · {{ room.unknownDays.length }} 天未查</template>
               </div>
             </div>
 
@@ -434,7 +437,7 @@
                 </button>
               </template>
               <span v-else class="text-[13px] text-[var(--md-sys-color-on-surface-variant)]">
-                {{ room.freeSlots.length ? '有空档，最长 ' + room.longestSlot + ' 节' : '已排满' }}
+                {{ room.freeSlots.length ? '有空档，最长 ' + room.longestSlot + ' 节' : room.unknownDays.length ? '占用未查' : '已排满' }}
               </span>
             </div>
           </li>
@@ -664,6 +667,7 @@ watch([selectedBuilding, selectedWeek, selectedDay], () => {
   visibleLimit.value = 60;
 });
 
+const unknownRoomCount = computed(() => summaryRooms.value.filter(room => room.unknownDays.length).length);
 const visibleRooms = computed(() => summaryRooms.value.slice(0, visibleLimit.value));
 const hasMoreRooms = computed(() => summaryRooms.value.length > visibleLimit.value);
 
@@ -683,12 +687,14 @@ function typeDotClass(type) {
 }
 
 function occupancyAt(room, period) {
+  if (!room.knownDays.includes(selectedDay.value)) return null;
   return (room.occupancy || []).find(
     item => item.day === selectedDay.value && item.start === period
   ) || null;
 }
 
 function cellClass(room, period) {
+  if (!room.knownDays.includes(selectedDay.value)) return 'bg-[var(--md-sys-color-surface-container-lowest)] border border-dashed border-[var(--md-sys-color-outline-variant)]';
   return occupancyAt(room, period)
     ? 'bg-[var(--md-sys-color-surface-container-high)] hover:bg-[var(--app-color-on-surface-muted)]/25'
     : 'bg-[var(--app-color-success-container)] hover:bg-[var(--app-color-success-border)]';
@@ -709,6 +715,7 @@ function mobileGroupClass(period) {
 function cellLabel(room, period) {
   const item = occupancyAt(room, period);
   const base = `${room.name} 第${period}节`;
+  if (!room.knownDays.includes(selectedDay.value)) return `${base} 未查`;
   if (!item) return `${base} 空闲`;
   const type = OCCUPANCY_TYPE_LABELS[item.type] || '占用';
   return item.reason ? `${base} ${type}（${item.reason}）` : `${base} ${type}`;

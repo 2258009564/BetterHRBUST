@@ -892,10 +892,15 @@ final class AppState: ObservableObject {
         return StudyPersonalSnapshot(scope:scope,combineCells:timetable.cells,baseCells:baseTimetable.cells,overrides:overrides,exams:exams)
     }
 
-    func studyClassroomResponse(area:String,building:String,week:String,day:String)->ClassroomsDayResponse?{
+    func classroomCoverageResponse(area:String,building:String,week:String,day:String)->ClassroomsDayResponse?{
         let expected=StudyClassroomQueryKey(epoch:timetableEpoch,account:username,studentId:studentId,realm:timetableRealm,
             area:area,building:building,week:week,day:day)
-        return !sessionExpired && expected==classroomStudyRequest ? classroomStudySchedule:nil
+        return isLoggedIn && !sessionExpired && expected==classroomStudyRequest ? classroomStudySchedule:nil
+    }
+
+    func studyClassroomResponse(area:String,building:String,week:String,day:String)->ClassroomsDayResponse?{
+        guard timetableRealm == "official" else { return nil }
+        return classroomCoverageResponse(area:area,building:building,week:week,day:day)
     }
 
     func queryClassrooms(area: String, building: String, week: String, day: String) async {
@@ -911,8 +916,13 @@ final class AppState: ObservableObject {
         classroomStudySchedule=nil
         #if DEBUG
         if isDemoMode {
-            classroomRooms = MockData.classrooms
+            classroomRooms = MockData.classrooms.map { room in
+                var example=room; example.occupancyVerified=true; return example
+            }
             classroomOptions = MockData.classroomOptions
+            classroomStudyRequest=expected
+            classroomStudySchedule=ClassroomsDayResponse(buildingName:classroomOptions.buildings.first{$0.value==building}?.label ?? building,
+                week:Int(week) ?? 0,day:Int(day) ?? 0,dayVerified:true,rooms:classroomRooms)
             return
         }
         #endif
@@ -928,7 +938,7 @@ final class AppState: ObservableObject {
             guard isCurrent() else{return}
             let received=AcademicParsers.parseClassroomDayResponse(html,fallbackDay:Int(day) ?? 1)
             classroomRooms = received.rooms
-            if expected.realm=="official" && isLoggedIn {
+            if isLoggedIn {
                 classroomStudyRequest=expected
                 classroomStudySchedule=received
             }

@@ -62,8 +62,19 @@ enum MockData { static let classrooms:[ClassroomRoom]=[];static let classroomOpt
         check(app.studyPersonalSnapshot?.baseCells==[cell],"actual complete source")
         await app.queryClassrooms(area:"1",building:"584",week:"10",day:"1")
         check(app.studyClassroomResponse(area:"1",building:"584",week:"10",day:"1")?.rooms.count==6,"actual query and parser")
+        let verified=app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1")!.roomsForDay(week:10,day:1,building:"西区一号楼")
+        check(verified.count==6 && verified.allSatisfy{$0.occupancyVerified == true},"complete classroom coverage")
+        check(verified.contains{AcademicParsers.freeSlots(rooms:[$0],day:1).contains{$0.span==12}},"known empty grid is truly free")
+        let wrong=app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1")!.roomsForDay(week:11,day:1)
+        check(wrong.allSatisfy{$0.occupancyVerified == false} && AcademicParsers.freeSlots(rooms:wrong,day:1).isEmpty,"wrong week is unknown")
+        let head=(1...12).map{"<td>第\($0)节</td>"}.joined()
+        let body=String(repeating:"<td>&nbsp;</td>",count:8)
+        let partialHTML="<table id='title'><tr><td><div>2026秋示例楼 第10周 周一(11-02) 教室占用维护</div></td></tr></table><table class='infolist_tab'><tr><td>示例A</td><td>40</td><td>40</td><td>20</td><td>排椅</td><td>普通教室</td><td><table><tr>\(head)</tr><tr>\(body)</tr></table></td></tr></table>"
+        let partial=AcademicParsers.parseClassroomDayResponse(partialHTML,fallbackDay:1).roomsForDay(week:10,day:1)
+        check(partial.count==1 && partial[0].occupancyVerified == false && AcademicParsers.freeSlots(rooms:partial,day:1).isEmpty,"truncated grid cannot be free")
         app.sessionExpired=true
         check(app.studyClassroomResponse(area:"1",building:"584",week:"10",day:"1")==nil,"expired session hides old room receipt")
+        check(app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1")==nil,"expired session hides ordinary matrix")
         app.sessionExpired=false
         check(app.studyClassroomResponse(area:"2",building:"584",week:"10",day:"1")==nil,"different campus")
         check(app.studyClassroomResponse(area:"1",building:"584",week:"10",day:"2")==nil,"different day")
@@ -86,10 +97,12 @@ enum MockData { static let classrooms:[ClassroomRoom]=[];static let classroomOpt
         app.connectionMode = .custom
         await app.queryClassrooms(area:"1",building:"584",week:"10",day:"1")
         check(app.studyClassroomResponse(area:"1",building:"584",week:"10",day:"1")==nil,"custom realm not official")
+        check(app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1") != nil,"ordinary classroom query still works in custom realm")
         app.connectionMode = .direct
         app.http.fail=true
         await app.queryClassrooms(area:"1",building:"584",week:"10",day:"1")
         check(app.studyClassroomResponse(area:"1",building:"584",week:"10",day:"1")==nil,"failed refresh no retained receipt")
+        check(app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1")==nil,"failed refresh no retained ordinary matrix")
         print("actual Swift study source and query checks=\(checks) failures=0")
     }
 }

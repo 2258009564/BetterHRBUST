@@ -275,10 +275,33 @@ export function summarizeRooms(rooms, options = {}) {
   });
 }
 
-/**
- * 判断本周是否完全没有排课
- * 仅用于 UI 提示「整周空闲」，不作为推断数据
- */
+/** 每间教室只采信完整的十二节占用表。某日没有该房间的记录，不代表全天无课。 */
+export function summarizeClassroomCoverage(entries, selectedWeek, dayFilter = 0) {
+  const byId = new Map();
+  const scope = dayFilter ? [dayFilter] : WEEKDAYS.map(day => day.value);
+  for (const {day,schedule} of entries) {
+    if (!scope.includes(day)) continue;
+    const headingMatches = schedule?.dayVerified === true && Number(schedule.day) === day && Number(schedule.week) === Number(selectedWeek);
+    for (const room of schedule?.rooms || []) {
+      const key = room.id || room.name;
+      if (!byId.has(key)) byId.set(key,{...room,occupancy:[],knownDays:[]});
+      const merged = byId.get(key);
+      if (headingMatches && room.occupancyVerified === true) {
+        if (!merged.knownDays.includes(day)) merged.knownDays.push(day);
+        merged.occupancy.push(...(room.occupancy || []).filter(item => item.day === day));
+      }
+    }
+  }
+  return [...byId.values()].map(room => {
+    const occupancy = normalizeOccupancy(room.occupancy,{dayCount:DAY_COUNT,sectionCount:SECTION_COUNT});
+    const freeSlots = room.knownDays.flatMap(day=>dayFreeRanges(occupancy,day,{minSpan:1}));
+    return {...room,knownDays:[...room.knownDays].sort((a,b)=>a-b),unknownDays:scope.filter(day=>!room.knownDays.includes(day)),
+      freeSlots,freeSlotLabels:freeSlots.map(formatSlot),freeSpan:freeSlots.reduce((sum,item)=>sum+item.span,0),
+      occupiedCount:occupancy.reduce((sum,item)=>sum+item.span,0)};
+  }).sort((a,b)=>b.freeSpan-a.freeSpan||a.occupiedCount-b.occupiedCount||String(a.name).localeCompare(String(b.name),'zh-Hans-CN'));
+}
+
+/** 判断本周是否完全没有排课（已知完整数据的纯计算）。 */
 export function isRoomFreeAllWeek(room, options = {}) {
   const range = resolveRange(options);
   return countOccupiedSections(room?.occupied, range) === 0;
