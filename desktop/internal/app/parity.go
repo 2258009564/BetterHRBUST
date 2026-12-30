@@ -107,6 +107,8 @@ type ClassroomState struct {
 	Options                            LoadState[campus.ClassroomQueryOptions]
 	Buildings                          LoadState[campus.ClassroomQueryOptions]
 	Schedule                           LoadState[campus.ClassroomWeekSchedule]
+	scheduleArea, scheduleBuilding     string
+	scheduleWeek                       int
 	Area, Building, Week, Day, MinSpan int
 	StudyOpen                          bool
 	StudyMinIndex, StudyBufferIndex    int
@@ -217,9 +219,15 @@ func (s *State) FetchClassroomWeek() {
 		return
 	}
 	area, building, week := options.Areas[cs.Area].ID, buildings[cs.Building].ID, options.Weeks[cs.Week].ID
+	buildingName := buildings[cs.Building].Name
+	if cs.scheduleArea != area || cs.scheduleBuilding != building || cs.scheduleWeek != week {
+		resetLoad(&cs.Schedule)
+		cs.DetailOpen = false
+	}
 	load(s, &cs.Schedule, 90*time.Second, func(ctx context.Context) (campus.ClassroomWeekSchedule, error) {
-		return s.Campus.ClassroomWeekSchedule(ctx, area, building, week)
+		return s.Campus.ClassroomWeekSchedule(ctx, area, building, week, buildingName)
 	}, func(result campus.ClassroomWeekSchedule) {
+		cs.scheduleArea, cs.scheduleBuilding, cs.scheduleWeek = area, building, week
 		s.persistCache(model.KeyCacheClassroomSchedule, classroomScheduleCache{
 			AreaID: area, BuildingID: building, Week: week, Schedule: result,
 		})

@@ -72,6 +72,7 @@ final class AppState: ObservableObject {
     }
     @Published var classroomRooms: [ClassroomRoom] = []
     @Published private var classroomStudySchedule: ClassroomsDayResponse?
+    @Published private var classroomQueryErrorMessage = ""
     private var classroomStudyRequest: StudyClassroomQueryKey?
     private var classroomQueryGeneration = 0
     @Published var classroomOptions = ClassroomQueryOptions()
@@ -898,6 +899,12 @@ final class AppState: ObservableObject {
         return isLoggedIn && !sessionExpired && expected==classroomStudyRequest ? classroomStudySchedule:nil
     }
 
+    func classroomQueryError(area:String,building:String,week:String,day:String)->String {
+        let expected=StudyClassroomQueryKey(epoch:timetableEpoch,account:username,studentId:studentId,realm:timetableRealm,
+            area:area,building:building,week:week,day:day)
+        return expected==classroomStudyRequest ? classroomQueryErrorMessage : ""
+    }
+
     func studyClassroomResponse(area:String,building:String,week:String,day:String)->ClassroomsDayResponse?{
         guard timetableRealm == "official" else { return nil }
         return classroomCoverageResponse(area:area,building:building,week:week,day:day)
@@ -914,6 +921,7 @@ final class AppState: ObservableObject {
         }
         classroomStudyRequest=nil
         classroomStudySchedule=nil
+        classroomQueryErrorMessage=""
         #if DEBUG
         if isDemoMode {
             classroomRooms = MockData.classrooms.map { room in
@@ -937,13 +945,25 @@ final class AppState: ObservableObject {
             ], preferred: CharsetDecoder.gbk, gbk: true)
             guard isCurrent() else{return}
             let received=AcademicParsers.parseClassroomDayResponse(html,fallbackDay:Int(day) ?? 1)
+            let expectedName=classroomOptions.buildings.first{$0.value==building}?.label
+            if let mismatch=received.queryMismatch(week:Int(week) ?? 0,day:Int(day) ?? 0,building:expectedName) {
+                classroomRooms=[]
+                classroomStudyRequest=expected
+                classroomQueryErrorMessage=mismatch
+                lastError=mismatch
+                return
+            }
             classroomRooms = received.rooms
             if isLoggedIn {
                 classroomStudyRequest=expected
                 classroomStudySchedule=received
             }
         } catch {
-            if isCurrent(){lastError = error.localizedDescription}
+            if isCurrent(){
+                classroomStudyRequest=expected
+                classroomQueryErrorMessage=error.localizedDescription
+                lastError=error.localizedDescription
+            }
         }
     }
 

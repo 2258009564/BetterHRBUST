@@ -43,3 +43,24 @@ func TestRestoreClassroomCoverageDoesNotTrustLegacyEmptyRoomCache(t *testing.T) 
 		t.Fatal("same building id from another campus restored")
 	}
 }
+
+func TestClassroomScopeSwitchNeverReusesOldOfflineGrid(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Options{DataDir: dir, ConfigPath: filepath.Join(dir, "config.json"), RunAsync: func(f func()) { f() }})
+	cs := &s.Classroom
+	cs.Options = LoadState[campus.ClassroomQueryOptions]{Ready: true, Value: campus.ClassroomQueryOptions{Areas: []campus.NamedOption{{ID: "A", Name: "西区"}}, Weeks: []campus.IntOption{{ID: 10, Name: "第10周"}, {ID: 11, Name: "第11周"}}}}
+	cs.Buildings = LoadState[campus.ClassroomQueryOptions]{Ready: true, Value: campus.ClassroomQueryOptions{Buildings: []campus.NamedOption{{ID: "B1", Name: "示例楼"}, {ID: "B2", Name: "另一个楼"}}}}
+	cs.Schedule = LoadState[campus.ClassroomWeekSchedule]{Ready: true, Stale: true, Value: campus.ClassroomWeekSchedule{Week: 10, BuildingName: "示例楼", Rooms: []academic.ClassroomRoom{{Name: "旧楼教室", KnownDays: []int{1}}}}}
+	cs.scheduleArea, cs.scheduleBuilding, cs.scheduleWeek = "A", "B1", 10
+	// Same scope: a failed refresh may retain the clearly marked offline snapshot.
+	s.FetchClassroomWeek()
+	if !cs.Schedule.Ready || !cs.Schedule.Stale || cs.Schedule.Error == "" {
+		t.Fatal("same-scope offline cache lost")
+	}
+	cs.Building = 1
+	cs.DetailOpen = true
+	s.FetchClassroomWeek()
+	if cs.Schedule.Ready || cs.Schedule.Stale || cs.DetailOpen || len(cs.Schedule.Value.Rooms) != 0 || cs.Schedule.Error == "" {
+		t.Fatal("old room grid survived a new building query failure")
+	}
+}

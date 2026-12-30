@@ -79,6 +79,7 @@ try{
  assert.match(await recommendation.innerText(),/13:30/);
  await page.evaluate(()=>flow.wrong(true));await page.getByRole('button',{name:'查询',exact:true}).click();
  await recommendation.getByText('本次占用表未能核对所选教学楼和日期，请重新查询。',{exact:true}).waitFor();
+ await page.getByText(/教务返回了其他教学楼/).waitFor();
  await page.evaluate(()=>flow.wrong(false));await page.getByRole('button',{name:'查询',exact:true}).click();
  await recommendation.getByText('西1-301',{exact:true}).waitFor();
  await page.evaluate(()=>{flow.partial(true);});await page.evaluate(()=>flow.sync());

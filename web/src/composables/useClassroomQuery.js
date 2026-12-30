@@ -17,6 +17,7 @@ import { registerDataCacheCleaner } from '@/composables/dataCacheBridge.js';
 import { storageGetItem, storageSetItem, storageRemoveItem } from '@/services/storage.js';
 import {
   DAY_COUNT,
+  classroomResponseError,
   summarizeClassroomCoverage
 } from '@/services/academic/classroomSchedule.js';
 
@@ -364,15 +365,17 @@ function selectDay(day) {
 
 /** 单日查询（内部函数，不带加载态） */
 async function fetchDay(day) {
-  const key = scheduleKey(selectedBuilding.value, selectedWeek.value, day);
+  const area = selectedArea.value;
+  const buildingId = selectedBuilding.value;
+  const week = selectedWeek.value;
+  const buildingName = buildings.value.find(item => item.id === buildingId)?.name || '';
+  const key = scheduleKey(buildingId, week, day);
   if (schedules[key]) return schedules[key];
 
-  const data = await academicApi.getClassroomDaySchedule({
-    aid: selectedArea.value,
-    buildingId: selectedBuilding.value,
-    week: selectedWeek.value,
-    day
-  });
+  const data = await academicApi.getClassroomDaySchedule({ aid: area, buildingId, week, day });
+  if (area !== selectedArea.value || buildingId !== selectedBuilding.value || week !== selectedWeek.value) return null;
+  const mismatch = classroomResponseError(data,{week,day,buildingName});
+  if (mismatch) throw new Error(mismatch);
   schedules[key] = data;
   lastLoadedAt.value = Date.now();
   return data;

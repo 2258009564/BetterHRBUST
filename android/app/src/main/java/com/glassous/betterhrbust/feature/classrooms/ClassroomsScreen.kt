@@ -158,6 +158,25 @@ fun ClassroomsScreen(
         }
     }
 
+    fun acceptClassroomDay(request: StudyDayRequest, response: ClassroomDaySchedule): Boolean {
+        val buildingName = buildings.firstOrNull { it.id == request.building }?.name.orEmpty()
+        val mismatch = ClassroomCoverage.responseError(response, request.week, request.day, buildingName)
+        if (mismatch != null) {
+            daySchedules.remove(request.day)
+            studyRequests.remove(request.day)
+            studyFetchedAt.remove(request.day)
+            weekLoaded = false
+            if (selectedDay == request.day) schedule = null
+            error = mismatch
+            return false
+        }
+        daySchedules[request.day] = response
+        studyRequests[request.day] = request
+        studyFetchedAt[request.day] = System.currentTimeMillis()
+        if (selectedDay == request.day) schedule = response
+        return true
+    }
+
     suspend fun queryDay(force:Boolean=false) {
         val request = studyRequest(selectedDay)
         if (request.building.isBlank() || request.week <= 0) return
@@ -175,12 +194,7 @@ fun ClassroomsScreen(
         }
         if (studyRequest(request.day)==request) {
             when (result) {
-                is Resource.Success -> {
-                    daySchedules[request.day] = result.data
-                    studyRequests[request.day] = request
-                    studyFetchedAt[request.day] = System.currentTimeMillis()
-                    if(selectedDay==request.day)schedule = result.data
-                }
+                is Resource.Success -> acceptClassroomDay(request,result.data)
                 is Resource.Error -> if(selectedDay==request.day) error = result.message
                 else -> Unit
             }
@@ -268,7 +282,7 @@ fun ClassroomsScreen(
                 }
                 if(studyRequest(day)!=request){isWeekLoading=false;return}
                 when (result) {
-                    is Resource.Success -> {daySchedules[day] = result.data;studyRequests[day]=request;studyFetchedAt[day]=System.currentTimeMillis()}
+                    is Resource.Success -> if (!acceptClassroomDay(request,result.data)) { isWeekLoading=false;return }
                     is Resource.Error -> {
                         error = result.message
                         isWeekLoading = false
@@ -329,8 +343,9 @@ fun ClassroomsScreen(
     val currentDaySchedules = daySchedules.filter { (day, _) ->
         !sessionExpired && prefs?.sessionExpired != true && studyRequests[day] == studyRequest(day)
     }
-    val summaryRooms = remember(currentDaySchedules, weekLoaded, selectedDay, selectedWeek) {
-        ClassroomCoverage.summarize(currentDaySchedules, selectedWeek, if (weekLoaded) null else selectedDay)
+    val selectedClassroomName = buildings.firstOrNull { it.id == selectedBuilding }?.name.orEmpty()
+    val summaryRooms = remember(currentDaySchedules, weekLoaded, selectedDay, selectedWeek, selectedClassroomName) {
+        ClassroomCoverage.summarize(currentDaySchedules, selectedWeek, if (weekLoaded) null else selectedDay, selectedClassroomName)
     }
 
     val filteredRooms = remember(summaryRooms, searchQuery, onlyFree, minSpan) {

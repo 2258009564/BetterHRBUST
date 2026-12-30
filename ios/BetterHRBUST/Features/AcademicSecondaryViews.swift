@@ -509,9 +509,16 @@ struct ClassroomsView: View {
                     ProgressView("正在读取教务排课…")
                         .frame(maxWidth: .infinity, minHeight: 80)
                 } else if displayedRooms.isEmpty {
-                    Text("选择教学区与教学楼后点击「查询」。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    let queryError=app.classroomQueryError(area:area,building:building,week:week,day:day)
+                    if queryError.isEmpty {
+                        Text("当前日期尚无占用结果，请点击查询。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment:.leading,spacing:8) {
+                            Text(queryError).font(.subheadline).foregroundStyle(.secondary)
+                            Button("重新查询") { Task { await query() } }.buttonStyle(.bordered).controlSize(.small)
+                        }
+                    }
                 } else {
                     ForEach(displayedRooms.prefix(visibleLimit)) { room in
                         let occMap = Dictionary(grouping: room.occupancy.filter { $0.day == d }.flatMap { occ in

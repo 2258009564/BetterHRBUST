@@ -7,6 +7,7 @@ enum MockData { static let classrooms:[ClassroomRoom]=[];static let classroomOpt
     var holdNext=false
     var pending:CheckedContinuation<Void,Never>?
     var fail=false
+    var wrongBuilding=false
     init(_ html:String){self.html=html}
     func get(_ path:String,preferred:String.Encoding) async throws -> String{
         "<form><select name='aid'><option value='1'>西区</option></select><select name='buildingid'><option value='584'>西区一号楼</option></select></form>"
@@ -14,7 +15,8 @@ enum MockData { static let classrooms:[ClassroomRoom]=[];static let classroomOpt
     func post(_ path:String,fields:[String:String],preferred:String.Encoding,gbk:Bool) async throws ->String {
         if fail{throw AcademicError.message("synthetic network error")}
         let day=Int(fields["week"] ?? "1") ?? 1
-        let prepared=html.replacingOccurrences(of:"周一(11-02)",with:"\(TimetableLogic.dayNames[day-1])(11-0\(day+1))")
+        var prepared=html.replacingOccurrences(of:"周一(11-02)",with:"\(TimetableLogic.dayNames[day-1])(11-0\(day+1))")
+        if wrongBuilding {prepared=prepared.replacingOccurrences(of:"西区一号楼",with:"其他楼")}
         if holdNext{holdNext=false;await withCheckedContinuation{pending=$0}}
         return prepared
     }
@@ -38,6 +40,7 @@ enum MockData { static let classrooms:[ClassroomRoom]=[];static let classroomOpt
     var classroomRooms:[ClassroomRoom]=[]
     var classroomOptions=ClassroomQueryOptions()
     var classroomStudySchedule:ClassroomsDayResponse?
+    var classroomQueryErrorMessage=""
     var classroomStudyRequest:StudyClassroomQueryKey?
     var classroomQueryGeneration=0
     var timetableEpoch=0
@@ -72,6 +75,12 @@ enum MockData { static let classrooms:[ClassroomRoom]=[];static let classroomOpt
         let partialHTML="<table id='title'><tr><td><div>2026秋示例楼 第10周 周一(11-02) 教室占用维护</div></td></tr></table><table class='infolist_tab'><tr><td>示例A</td><td>40</td><td>40</td><td>20</td><td>排椅</td><td>普通教室</td><td><table><tr>\(head)</tr><tr>\(body)</tr></table></td></tr></table>"
         let partial=AcademicParsers.parseClassroomDayResponse(partialHTML,fallbackDay:1).roomsForDay(week:10,day:1)
         check(partial.count==1 && partial[0].occupancyVerified == false && AcademicParsers.freeSlots(rooms:partial,day:1).isEmpty,"truncated grid cannot be free")
+        app.http.wrongBuilding=true
+        await app.queryClassrooms(area:"1",building:"584",week:"10",day:"1")
+        check(app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1")==nil && app.classroomQueryError(area:"1",building:"584",week:"10",day:"1").contains("其他教学楼"),"wrong building rejected before storing ordinary response")
+        app.http.wrongBuilding=false
+        await app.queryClassrooms(area:"1",building:"584",week:"10",day:"1")
+        check(app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1") != nil && app.classroomQueryError(area:"1",building:"584",week:"10",day:"1").isEmpty,"correct building recovers and error clears")
         app.sessionExpired=true
         check(app.studyClassroomResponse(area:"1",building:"584",week:"10",day:"1")==nil,"expired session hides old room receipt")
         check(app.classroomCoverageResponse(area:"1",building:"584",week:"10",day:"1")==nil,"expired session hides ordinary matrix")
