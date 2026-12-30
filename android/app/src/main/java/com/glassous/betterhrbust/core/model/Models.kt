@@ -312,7 +312,8 @@ data class CreditCategory(
     val name: String,
     val property: String = "",
     val required: Double = 0.0,
-    val earned: Double = 0.0
+    val earned: Double = 0.0,
+    val groupKey: String? = null
 )
 
 @Serializable
