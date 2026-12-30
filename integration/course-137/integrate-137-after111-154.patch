@@ -1,0 +1,50 @@
+diff --git a/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt b/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt
+index 7cc2acf..075ca03 100644
+--- a/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt
++++ b/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt
+@@ -49,7 +49,7 @@ import com.glassous.glescompose.topbar.pageTopBarTopPadding
+ 
+ @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+ @Composable
+-fun CoursesScreen(onBack:()->Unit,modifier:Modifier=Modifier) {
++fun CoursesScreen(onBack:()->Unit,onOpenResources:()->Unit,modifier:Modifier=Modifier) {
+     val app=remember{BetterHrbustApp.instance}
+     val academicRepo=remember{app.academicRepository}
+     val prefsManager=remember{app.preferencesManager}
+@@ -237,10 +237,15 @@ fun CoursesScreen(onBack:()->Unit,modifier:Modifier=Modifier) {
+             }
+         }
+     }
+-    if(selected!=null) {
++    // Keep the same selected course underneath: back from materials restores its detail sheet.
++    var showingMaterials by rememberSaveable(account,loginAt,semester,selectedKey) { mutableStateOf(false) }
++    if(selected!=null && showingMaterials) {
++        CourseMaterialsSheet(selected,allCourses.any{it.name == selected.name && it.id != selected.id},
++            onDismiss={showingMaterials=false},onDirectory={showingMaterials=false; onOpenResources()})
++    } else if(selected!=null) {
+         FloatingBottomSheet(onDismissRequest={selectedKey=null},containerColor=MaterialTheme.colorScheme.surfaceContainerLowest) {
+             CourseDetails(selected,Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+-                .padding(horizontal=20.dp).padding(top=handleTopInset,bottom=20.dp),briefs[selected.id])
++                .padding(horizontal=20.dp).padding(top=handleTopInset,bottom=20.dp),briefs[selected.id],onMaterials={showingMaterials=true})
+         }
+     }
+ }
+@@ -306,7 +311,7 @@ internal fun MyCourseCard(course:MyCourseItem,onClick:()->Unit) {
+ }
+ 
+ @Composable
+-internal fun CourseDetails(course:MyCourseItem,modifier:Modifier=Modifier,exam:CourseExamBrief?=null) {
++internal fun CourseDetails(course:MyCourseItem,modifier:Modifier=Modifier,exam:CourseExamBrief?=null,onMaterials:(()->Unit)?=null) {
+     val colors=MaterialTheme.colorScheme
+     Column(modifier,verticalArrangement=Arrangement.spacedBy(12.dp)){
+         Text(MyCourseCatalog.displayName(course),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+@@ -320,6 +325,9 @@ internal fun CourseDetails(course:MyCourseItem,modifier:Modifier=Modifier,exam:C
+         if(course.isCurrent) {
+             Text(exam?.label() ?: "当前记录里没有后续场次", style=MaterialTheme.typography.bodyMedium, color=colors.onSurface)
+         }
++        if(onMaterials!=null) {
++            FilledTonalButton(onClick=onMaterials){Text("课程资料")}
++        }
+         if(course.offerings.isNotEmpty()){
+             Text("本学期排课（${course.offerings.size}）",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+             course.offerings.forEach{row->OfferingDetails(row,MyCourseCatalog.displayName(course))}

@@ -1,0 +1,64 @@
+diff --git a/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt b/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt
+index 2cff489..7cc2acf 100644
+--- a/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt
++++ b/android/app/src/main/java/com/glassous/betterhrbust/feature/courses/CoursesScreen.kt
+@@ -29,6 +29,12 @@ import com.glassous.betterhrbust.core.ui.components.MetricPill
+ import com.glassous.betterhrbust.core.ui.registerInputField
+ import com.glassous.betterhrbust.core.ui.theme.AppShapes
+ import com.glassous.betterhrbust.core.util.GpaCalculator
++import com.glassous.betterhrbust.core.model.ExamItem
++import com.glassous.betterhrbust.core.util.CourseExamBrief
++import java.time.LocalDateTime
++import java.time.ZoneId
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.catch
+ import com.glassous.betterhrbust.core.util.MyCourseCatalog
+ import com.glassous.betterhrbust.core.util.MyCourseFilter
+ import com.glassous.betterhrbust.core.util.MyCourseItem
+@@ -133,6 +139,18 @@ fun CoursesScreen(onBack:()->Unit,modifier:Modifier=Modifier) {
+     val allCourses=remember(currentCourses,scoreResult){
+         MyCourseCatalog.build(currentCourses,scoreResult?.scores.orEmpty())
+     }
++    var examRows by remember(account,loginAt,semester) { mutableStateOf<List<ExamItem>>(emptyList()) }
++    LaunchedEffect(account,loginAt,semester,prefs?.lastFullSyncDate,reload) {
++        val id = account.orEmpty()
++        if (id.isNotBlank()) academicRepo.getExams(id,cacheOnly=true).catch { e ->
++            if(e is kotlinx.coroutines.CancellationException) throw e
++            examRows = emptyList()
++        }.collect { if (it is Resource.Success) examRows=it.data else if (it is Resource.Error) examRows=emptyList() }
++    }
++    val campusZone=remember {ZoneId.of("Asia/Shanghai")}
++    var now by remember {mutableStateOf(LocalDateTime.now(campusZone))}
++    LaunchedEffect(Unit) {while(true){now=LocalDateTime.now(campusZone); delay(30_000)}}
++    val briefs=remember(allCourses,examRows,now) {CourseExamBrief.index(allCourses.map {it.id to it.name},examRows,now)}
+     val filteredCourses=remember(allCourses,searchQuery,selectedFilter){
+         MyCourseCatalog.filter(allCourses,searchQuery,selectedFilter)
+     }
+@@ -222,7 +240,7 @@ fun CoursesScreen(onBack:()->Unit,modifier:Modifier=Modifier) {
+     if(selected!=null) {
+         FloatingBottomSheet(onDismissRequest={selectedKey=null},containerColor=MaterialTheme.colorScheme.surfaceContainerLowest) {
+             CourseDetails(selected,Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+-                .padding(horizontal=20.dp).padding(top=handleTopInset,bottom=20.dp))
++                .padding(horizontal=20.dp).padding(top=handleTopInset,bottom=20.dp),briefs[selected.id])
+         }
+     }
+ }
+@@ -288,7 +306,7 @@ internal fun MyCourseCard(course:MyCourseItem,onClick:()->Unit) {
+ }
+ 
+ @Composable
+-internal fun CourseDetails(course:MyCourseItem,modifier:Modifier=Modifier) {
++internal fun CourseDetails(course:MyCourseItem,modifier:Modifier=Modifier,exam:CourseExamBrief?=null) {
+     val colors=MaterialTheme.colorScheme
+     Column(modifier,verticalArrangement=Arrangement.spacedBy(12.dp)){
+         Text(MyCourseCatalog.displayName(course),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+@@ -299,6 +317,9 @@ internal fun CourseDetails(course:MyCourseItem,modifier:Modifier=Modifier) {
+             Text((if(course.attempts.size>1)"汇总成绩：" else "总评：")+course.latestScore,
+                 style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+         }
++        if(course.isCurrent) {
++            Text(exam?.label() ?: "当前记录里没有后续场次", style=MaterialTheme.typography.bodyMedium, color=colors.onSurface)
++        }
+         if(course.offerings.isNotEmpty()){
+             Text("本学期排课（${course.offerings.size}）",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+             course.offerings.forEach{row->OfferingDetails(row,MyCourseCatalog.displayName(course))}
