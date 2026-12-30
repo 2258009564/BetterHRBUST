@@ -32,6 +32,10 @@ object WatchSnapshotMapper {
                 WatchSnapshot.HOLIDAY_NONE
         }
         val tomorrowDate = snapshot.date.plusDays(1)
+        val currentStudy = snapshot.studyRoom.isNotBlank() && snapshot.studyTime.isNotBlank() &&
+            snapshot.studyQueriedAt>0L && snapshot.studyExpiresAt>snapshot.studyQueriedAt &&
+            snapshot.studyExpiresAt-snapshot.studyQueriedAt<=600_000L &&
+            nowEpochMs>=snapshot.studyQueriedAt && nowEpochMs<snapshot.studyExpiresAt
         return WatchSnapshot(
             schemaVersion = 1,
             updatedAtEpochMs = nowEpochMs,
@@ -45,7 +49,11 @@ object WatchSnapshotMapper {
             message = snapshot.message,
             scheduleChangeCount = snapshot.scheduleChangeCount,
             scheduleChangesUnread = snapshot.scheduleChangesUnread,
-            scheduleChangePreview = snapshot.scheduleChangePreview
+            scheduleChangePreview = snapshot.scheduleChangePreview,
+            studyRoom=if(currentStudy)snapshot.studyRoom else "",
+            studyTime=if(currentStudy)snapshot.studyTime else "",
+            studyQueriedAt=if(currentStudy)snapshot.studyQueriedAt else 0L,
+            studyExpiresAt=if(currentStudy)snapshot.studyExpiresAt else 0L
         )
     }
 

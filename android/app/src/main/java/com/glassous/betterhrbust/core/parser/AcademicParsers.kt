@@ -1085,6 +1085,17 @@ object AcademicParsers {
             .joinToString(" · ")
     }
 
+    private fun verifiedClassroomGrid(cell: org.jsoup.nodes.Element): Boolean {
+        val nested = cell.selectFirst("table") ?: return false
+        val rows = directRows(nested)
+        val header = rows.firstOrNull() ?: return false
+        val row = rows.getOrNull(1) ?: return false
+        val cells = directCells(row)
+        return directCells(header).size == 12 && cells.size == 12 && cells.all { item ->
+            item.attr("colspan") in setOf("", "1") && item.attr("rowspan") in setOf("", "1")
+        }
+    }
+
     private fun parseNestedOccupancy(cell: org.jsoup.nodes.Element, day: Int): List<ClassroomOccupancy> {
         val nested = cell.selectFirst("table") ?: return emptyList()
         val rows = directRows(nested)
@@ -1107,7 +1118,8 @@ object AcademicParsers {
         val buildingName: String = "",
         val week: Int = 0,
         val day: Int = 0,
-        val date: String = ""
+        val date: String = "",
+        val dayVerified: Boolean = false
     )
 
     private fun parseScheduleHeading(doc: Document, fallbackDay: Int): ClassroomHeading {
@@ -1129,7 +1141,8 @@ object AcademicParsers {
             buildingName = semesterMatch?.groupValues?.get(2)?.trim() ?: head,
             week = week,
             day = day,
-            date = date
+            date = date,
+            dayVerified = dayMatch != null && week > 0
         )
     }
 
@@ -1158,7 +1171,9 @@ object AcademicParsers {
                         seats = cells[1].text().trim().toIntOrNull() ?: 0,
                         roomType = cells[5].text().replace(Regex("\\s+"), " ").trim(),
                         deskType = cells[4].text().replace(Regex("\\s+"), " ").trim(),
-                        occupancy = parseNestedOccupancy(cells[6], heading.day)
+                        occupancy = parseNestedOccupancy(cells[6], heading.day),
+                        scheduleCapacity = cells[2].text().trim().toIntOrNull() ?: 0,
+                        occupancyVerified = verifiedClassroomGrid(cells[6])
                     )
                 )
             }
@@ -1170,7 +1185,8 @@ object AcademicParsers {
             week = heading.week,
             day = heading.day,
             date = heading.date,
-            rooms = rooms
+            rooms = rooms,
+            dayVerified = heading.dayVerified
         )
     }
 

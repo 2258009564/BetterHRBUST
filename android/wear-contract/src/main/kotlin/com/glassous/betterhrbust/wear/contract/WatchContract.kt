@@ -31,8 +31,17 @@ data class WatchSnapshot(
     val summary: WatchSummary? = null,
     val scheduleChangeCount: Int = 0,
     val scheduleChangesUnread: Boolean = false,
-    val scheduleChangePreview: String = ""
+    val scheduleChangePreview: String = "",
+    val studyRoom:String="",
+    val studyTime:String="",
+    val studyQueriedAt:Long=0L,
+    val studyExpiresAt:Long=0L
 ) {
+    fun hasCurrentStudyRecommendation(nowEpochMs:Long):Boolean =
+        studyRoom.isNotBlank() && studyTime.isNotBlank() && studyQueriedAt>0L &&
+        studyExpiresAt>studyQueriedAt && studyExpiresAt-studyQueriedAt<=600_000L &&
+        nowEpochMs>=studyQueriedAt && nowEpochMs<studyExpiresAt
+
     companion object {
         const val HOLIDAY_NONE = "none"
         const val HOLIDAY_FINISHED = "finished"

@@ -222,6 +222,9 @@ struct ClassroomsView: View {
     @State private var onlyFree = false
     @State private var loading = false
     @State private var visibleLimit = 40
+    @State private var studyExpanded = false
+    @State private var studyMinimum = 45
+    @State private var studyBuffer = 15
 
     private var currentBuildingName: String {
         app.classroomOptions.buildings.first { $0.value == building }?.label ?? building
@@ -282,6 +285,7 @@ struct ClassroomsView: View {
                             VStack(alignment: .leading, spacing: 14) {
                                 filterCard
                                 summaryBar
+                                studyCard
                                 freeSlotsCard
                             }
                             .padding(16)
@@ -293,6 +297,7 @@ struct ClassroomsView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             filterCard
                             summaryBar
+                            studyCard
                             matrixCard(showPeriodNumbers: horizontalSizeClass == .regular)
                             freeSlotsCard
                         }
@@ -398,6 +403,79 @@ struct ClassroomsView: View {
                 }
             }
         }
+    }
+
+    private var studyCard: some View {
+        GlassCard(padding: 14) {
+            DisclosureGroup(isExpanded: $studyExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    let campus = app.classroomOptions.areas.first(where: { $0.value == area })?.label ?? "校区待定"
+                    Text("\(campus) · \(currentBuildingName) · 第\(week)周")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if loading || app.isSyncing {
+                        ProgressView("正在核对数据…")
+                    } else if app.studyPersonalSnapshot == nil {
+                        Text("先同步完整的个人课表与考试安排，再按实际空档推荐。").font(.subheadline)
+                        Button("刷新个人课表") { Task { await app.syncAll(manual: true) } }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else {
+                        Text("最低自习时长").font(.caption.weight(.medium))
+                        Picker("最低自习时长",selection:$studyMinimum) {
+                            ForEach([30,45,60,90],id:\.self){ value in Text("\(value)分").tag(value) }
+                        }.pickerStyle(.segmented)
+                        Text("前后各预留").font(.caption.weight(.medium))
+                        Picker("前后各预留",selection:$studyBuffer) {
+                            ForEach([0,10,15,25],id:\.self){ value in Text("\(value)分").tag(value) }
+                        }.pickerStyle(.segmented)
+                        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                            let result=StudyRecommendations.recommend(
+                                source:app.studyPersonalSnapshot,
+                                schedule:app.studyClassroomResponse(area:area,building:building,week:week,day:day),
+                                week:Int(week) ?? 0,day:Int(day) ?? 0,building:currentBuildingName,
+                                calendar:SchoolCalendar.load(),now:timeline.date,
+                                options:.init(buffer:studyBuffer,minMinutes:studyMinimum))
+                            VStack(alignment:.leading,spacing:8) {
+                                if !result.date.isEmpty {
+                                    Text(result.date+" · 按实际可开始时间排序").font(.caption).foregroundStyle(.secondary)
+                                }
+                                if !result.message.isEmpty {Text(result.message).font(.subheadline)}
+                                ForEach(result.recommendations) { rec in
+                                    Divider()
+                                    HStack(alignment:.firstTextBaseline){
+                                        Text(rec.room.name).font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Text("\(rec.window.duration) 分钟").font(.caption.weight(.medium)).foregroundStyle(AppTheme.brand)
+                                    }
+                                    Text(StudyRecommendations.clock(rec.window.start)+"–"+StudyRecommendations.clock(rec.window.end))
+                                        .font(.subheadline.monospacedDigit())
+                                    if let previous=rec.previous,!previous.location.isEmpty {
+                                        studyAnchor(previous,previous:true,campus:campus)
+                                    }
+                                    if let next=rec.next,!next.location.isEmpty {
+                                        studyAnchor(next,previous:false,campus:campus)
+                                    }
+                                }
+                                if !result.recommendations.isEmpty {
+                                    Text("到达后确认教室开放；预留时间并非实际步行时间。").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }.padding(.top,8)
+            } label: {
+                VStack(alignment:.leading,spacing:3){
+                    Text("按我的课表找自习室").font(.headline)
+                    Text("课表空档 × 教室实际占用").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func studyAnchor(_ item:StudyBusy,previous:Bool,campus:String)->some View {
+        let time=StudyRecommendations.clock(previous ? item.interval.end:item.interval.start)
+        let warning=StudyRecommendations.campusMismatch(campus,item.location) ? " · 跨校区，请留出交通时间":""
+        return Text((previous ? "上一课结束 ":"下一课开始 ")+time+" · "+item.location+warning).font(.caption).foregroundStyle(.secondary)
     }
 
     private func matrixCard(showPeriodNumbers: Bool) -> some View {

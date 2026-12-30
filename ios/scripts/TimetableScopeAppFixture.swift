@@ -20,6 +20,7 @@ enum PreferenceStore {
     var term = "2"
     var baseRows = 12
     var officialLocation: String?
+    var failScores = false
     var holdNextBase = false
     var waiting: CheckedContinuation<Void, Never>?
     var calls: [String] = []
@@ -30,6 +31,7 @@ enum PreferenceStore {
     func logout() async {}
     func get(_ path: String, preferred: String.Encoding, sessionSensitive: Bool = true) async throws -> String {
         calls.append(path)
+        if failScores && path.contains("studentOwnScore.do") { throw AcademicError.message("synthetic partial score sync") }
         if path == "showPersonalInfo.do" {
             return "<table class='form'><tr><th>用户名</th><td>\(account)</td><th>真实姓名</th><td>合成测试</td></tr></table>"
         }
@@ -172,10 +174,15 @@ struct FixtureGateway {
         changes.http.officialLocation = "A310"
         let baseline = await changes.login(username: "sample-a", password: "fixture", captcha: "1234")
         check(baseline == nil && changes.officialScheduleChanges.isEmpty && changes.visibleOfficialScheduleJournal?.read == true, "official first sync baseline")
+        check(changes.timetable.studyPairConfirmed == true && changes.baseTimetable.studyPairConfirmed == true, "study only verified full sync pair")
         changes.http.officialLocation = "B407"; changes.http.baseRows = 11
         await changes.syncAll(manual: true)
         check(changes.officialScheduleChanges.isEmpty, "partial official sync must not advance")
         changes.http.baseRows = 12
+        changes.http.failScores = true
+        await changes.syncAll(manual: true)
+        check(changes.timetable.studyPairConfirmed != true && changes.baseTimetable.studyPairConfirmed != true, "fresh pair from incomplete overall sync cannot recommend")
+        changes.http.failScores = false
         await changes.syncAll(manual: true)
         let journal = changes.visibleOfficialScheduleJournal!
         check(changes.officialScheduleChanges.first?.before?.location == "A310" && changes.officialScheduleChanges.first?.after?.location == "B407", "actual original/new from verified grids")

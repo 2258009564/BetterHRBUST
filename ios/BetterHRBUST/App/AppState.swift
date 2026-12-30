@@ -71,6 +71,9 @@ final class AppState: ObservableObject {
         timetableArchive?.current(verifiedTimetableScope()) ?? TimetableOverridesPayload()
     }
     @Published var classroomRooms: [ClassroomRoom] = []
+    @Published private var classroomStudySchedule: ClassroomsDayResponse?
+    private var classroomStudyRequest: StudyClassroomQueryKey?
+    private var classroomQueryGeneration = 0
     @Published var classroomOptions = ClassroomQueryOptions()
     @Published var defaultAreaId = ""
     @Published var defaultBuildingId = ""
@@ -725,9 +728,11 @@ final class AppState: ObservableObject {
             }
 
             guard requestEpoch == timetableEpoch, isLoggedIn else { return }
-            if warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope,
-               !advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
-                warnings.append("课表变更")
+            if warnings.isEmpty, let scope = verifiedOfficialPair, verifiedTimetableScope() == scope {
+                if advanceOfficialScheduleJournal(scope: scope, cells: timetable.cells) {
+                    timetable.studyPairConfirmed = true
+                    baseTimetable.studyPairConfirmed = true
+                } else { warnings.append("课表变更") }
             }
             sessionExpired = false
             showSessionBanner = false
@@ -881,7 +886,29 @@ final class AppState: ObservableObject {
         }
     }
 
+    var studyPersonalSnapshot: StudyPersonalSnapshot? {
+        guard !isSyncing,let scope=verifiedTimetableScope(),scope.realm=="official",
+              timetable.studyPairConfirmed==true,baseTimetable.studyPairConfirmed==true else{return nil}
+        return StudyPersonalSnapshot(scope:scope,combineCells:timetable.cells,baseCells:baseTimetable.cells,overrides:overrides,exams:exams)
+    }
+
+    func studyClassroomResponse(area:String,building:String,week:String,day:String)->ClassroomsDayResponse?{
+        let expected=StudyClassroomQueryKey(epoch:timetableEpoch,account:username,studentId:studentId,realm:timetableRealm,
+            area:area,building:building,week:week,day:day)
+        return !sessionExpired && expected==classroomStudyRequest ? classroomStudySchedule:nil
+    }
+
     func queryClassrooms(area: String, building: String, week: String, day: String) async {
+        classroomQueryGeneration += 1
+        let generation=classroomQueryGeneration
+        let expected=StudyClassroomQueryKey(epoch:timetableEpoch,account:username,studentId:studentId,realm:timetableRealm,
+            area:area,building:building,week:week,day:day)
+        func isCurrent()->Bool{
+            generation==classroomQueryGeneration && expected.epoch==timetableEpoch &&
+            expected.account==username && expected.studentId==studentId && expected.realm==timetableRealm
+        }
+        classroomStudyRequest=nil
+        classroomStudySchedule=nil
         #if DEBUG
         if isDemoMode {
             classroomRooms = MockData.classrooms
@@ -892,14 +919,21 @@ final class AppState: ObservableObject {
         do {
             if classroomOptions.areas.isEmpty {
                 let html = try await http.get("teacher/teachresource/roomschedulequery.jsdo", preferred: CharsetDecoder.gbk)
+                guard isCurrent() else{return}
                 classroomOptions = AcademicParsers.parseClassroomOptions(html)
             }
             let html = try await http.post("teacher/teachresource/roomschedule_week.jsdo", fields: [
                 "aid": area, "buildingid": building, "whichweek": week, "week": day
             ], preferred: CharsetDecoder.gbk, gbk: true)
-            classroomRooms = AcademicParsers.parseClassroomDay(html, day: Int(day) ?? 1)
+            guard isCurrent() else{return}
+            let received=AcademicParsers.parseClassroomDayResponse(html,fallbackDay:Int(day) ?? 1)
+            classroomRooms = received.rooms
+            if expected.realm=="official" && isLoggedIn {
+                classroomStudyRequest=expected
+                classroomStudySchedule=received
+            }
         } catch {
-            lastError = error.localizedDescription
+            if isCurrent(){lastError = error.localizedDescription}
         }
     }
 

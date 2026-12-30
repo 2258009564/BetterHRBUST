@@ -95,8 +95,9 @@ func (s *State) resetCampusPages() {
 	resetLoad(&s.CourseSearch.Results)
 	resetLoad(&s.SkillTests)
 	s.Classroom = ClassroomState{
-		Preferred:      preferred,
-		MinSpan:        academic.ClassroomMinFreeSpan,
+		Preferred:     preferred,
+		MinSpan:       academic.ClassroomMinFreeSpan,
+		StudyMinIndex: 1, StudyBufferIndex: 2,
 		QuickLoginOpen: quickLoginOpen,
 	}
 	s.Evaluation = EvaluationState{}
@@ -107,6 +108,8 @@ type ClassroomState struct {
 	Buildings                          LoadState[campus.ClassroomQueryOptions]
 	Schedule                           LoadState[campus.ClassroomWeekSchedule]
 	Area, Building, Week, Day, MinSpan int
+	StudyOpen                          bool
+	StudyMinIndex, StudyBufferIndex    int
 	RoomQuery                          string
 	FreeOnly                           bool
 	DetailOpen                         bool

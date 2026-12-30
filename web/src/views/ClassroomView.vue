@@ -161,6 +161,8 @@
         </div>
       </UiCard>
 
+      <StudyRecommendation :schedule="error || isSessionExpired ? null : currentSchedule" :week="selectedWeek" :day="selectedDay"
+        :campus="selectedAreaName" :building="selectedBuildingName" :loading="scheduleLoading || optionsLoading" />
       <!-- 周课表矩阵 -->
       <UiCard title="教室占用矩阵" body-class="p-0">
         <template #header-action>
@@ -460,6 +462,7 @@ import UiLoadingIndicator from '@/components/ui/UiLoadingIndicator.vue';
 import UiSkeleton from '@/components/ui/UiSkeleton.vue';
 import UiCard from '@/components/ui/UiCard.vue';
 import UiButton from '@/components/ui/UiButton.vue';
+import StudyRecommendation from '@/components/timetable/StudyRecommendation.vue';
 import UiBadge from '@/components/ui/UiBadge.vue';
 import UiSelect from '@/components/ui/UiSelect.vue';
 import UiScrollArea from '@/components/ui/UiScrollArea.vue';
@@ -518,6 +521,7 @@ const {
 
 const sectionColumns = BASE_SLOT_TIMES;
 
+const selectedAreaName = computed(() => areas.value.find(item => item.id===selectedArea.value)?.name || "校区待定");
 const areaItems = computed(() => areas.value.map(item => ({ label: item.name, value: item.id })));
 const buildingItems = computed(() => buildings.value.map(item => ({ label: item.name, value: item.id })));
 const weekItems = computed(() => {

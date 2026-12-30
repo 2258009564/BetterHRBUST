@@ -146,7 +146,16 @@ function officialLegacySource() {
 const localOverlayScope = computed(() => {
   const { studentNumber, studentId, currentSemester } = useSession();
   return getOverlayScope(verifiedOverlayTerm.value, studentNumber.value, studentId.value,
-    currentSemester.yearId,currentSemester.termId,semesterOn()?.label,todayKey());
+    currentSemester.yearId,currentSemester.termId,officialCalendarLabel(),officialDate.value);
+});
+const verifiedStudySchedule = computed(() => {
+  const overlayScope=localOverlayScope.value;
+  const base=timetableBase.value,combine=timetableCombine.value;
+  const label=officialCalendarLabel();
+  return !!(officialJournalSource() && overlayScope && label &&
+    base.verifiedStudyScope===overlayScope && combine.verifiedStudyScope===overlayScope &&
+    base.verifiedStudyPair && base.verifiedStudyPair===combine.verifiedStudyPair &&
+    base.verifiedStudyCalendar===label && combine.verifiedStudyCalendar===label);
 });
 const timetableReschedules = computed(() => visibleOverrides(savedReschedules.value,localOverlayScope.value));
 const timetableCustomCourses = computed(() => visibleOverrides(savedCustomCourses.value,localOverlayScope.value));
@@ -491,6 +500,14 @@ async function syncAll({ markManual = false } = {}) {
       const label = officialCalendarLabel();
       const scope = verifiedOfficialScope(account, verifiedSid, yearId, termId, label);
       const journal = advanceOfficialJournal(officialJournal.value, scope, combineResponse.cells);
+      if (scope && label) {
+        const studyScope = termScope(account,verifiedSid,yearId,termId);
+        const studyPair = globalThis.crypto?.randomUUID?.() || Date.now()+'-'+Math.random();
+        const mark = data => ({...data,verifiedStudyScope:studyScope,verifiedStudyPair:studyPair,verifiedStudyCalendar:label});
+        timetableCombine.value=mark(timetableCombine.value);timetableBase.value=mark(timetableBase.value);
+        writeJson(CACHE_KEYS.timetableCombine,timetableCombine.value);
+        writeJson(CACHE_KEYS.timetableBase,timetableBase.value);
+      }
       if (scope && usableJournal(journal)) {
         // An unchanged successful pair must also establish today's date outside a known calendar.
         const next = {...journal, account, sid:verifiedSid, calendarLabel:label, date:officialDate.value};
@@ -511,7 +528,7 @@ async function syncAll({ markManual = false } = {}) {
         outcomes.slice(-2).every(r=>r.status==='fulfilled' && r.value===true)) {
       verifiedOverlayTerm.value = {
         scope:termScope(account,verifiedSid,yearId,termId), account,sid:verifiedSid,
-        calendarLabel:semesterOn()?.label || '', date:todayKey()
+        calendarLabel:officialCalendarLabel(), date:officialDate.value
       };
       writeJson(CACHE_KEYS.overlayTerm,verifiedOverlayTerm.value);
     }
@@ -683,7 +700,7 @@ export function useAcademicData() {
     plan,
     timetableCombine,
     timetableBase,
-    localOverlayScope, legacyOverrides, adoptLegacyOverride,
+    localOverlayScope, legacyOverrides, adoptLegacyOverride, verifiedStudySchedule,
     timetableReschedules,
     timetableCustomCourses,
     timetableCancelledCourses,

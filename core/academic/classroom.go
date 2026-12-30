@@ -57,14 +57,15 @@ type ClassroomScheduleOptions struct {
 
 // ClassroomRoom 描述单间教室及其占用记录。
 type ClassroomRoom struct {
-	ID               string               `json:"id"`
-	Name             string               `json:"name"`
-	Seats            int                  `json:"seats"`
-	ScheduleCapacity int                  `json:"scheduleCapacity"`
-	ExamCapacity     int                  `json:"examCapacity"`
-	DeskType         string               `json:"deskType"`
-	RoomType         string               `json:"roomType"`
-	Occupancy        []ClassroomOccupancy `json:"occupancy"`
+	ID                string               `json:"id"`
+	Name              string               `json:"name"`
+	Seats             int                  `json:"seats"`
+	ScheduleCapacity  int                  `json:"scheduleCapacity"`
+	ExamCapacity      int                  `json:"examCapacity"`
+	DeskType          string               `json:"deskType"`
+	RoomType          string               `json:"roomType"`
+	Occupancy         []ClassroomOccupancy `json:"occupancy"`
+	OccupancyVerified bool                 `json:"occupancyVerified,omitempty"`
 }
 
 // ClassroomRoomSummary 是汇总后的教室视图（含分段矩阵、空闲时段与占用统计）。

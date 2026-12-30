@@ -90,4 +90,19 @@ class WatchSnapshotMapperTest {
         assertEquals("算法 · 教室调整", mapped.scheduleChangePreview)
         assertFalse(WatchSnapshotMapper.fromWidgetSnapshot(snapshot.copy(scheduleChangesUnread = false)).scheduleChangesUnread)
     }
+    @Test
+    fun `maps only a live phone study recommendation`() {
+        val snapshot = WidgetSnapshot(
+            prefs = AppPreferences(), date = LocalDate.of(2026, 12, 30), time = LocalTime.NOON,
+            week = 17,today=emptyList(),tomorrow=emptyList(),tomorrowUnknown=false,
+            dayAfterTomorrow=emptyList(),dayAfterTomorrowUnknown=false,semesterCoursesFinished=false,
+            hasUpcomingExams=false,isWinterHoliday=false,message="",
+            studyRoom="西1-301",studyTime="09:10–09:55",studyQueriedAt=1000L,studyExpiresAt=601000L)
+        val active=WatchSnapshotMapper.fromWidgetSnapshot(snapshot,nowEpochMs=2000L)
+        assertEquals("西1-301",active.studyRoom)
+        assertTrue(active.hasCurrentStudyRecommendation(2000L))
+        val expired=WatchSnapshotMapper.fromWidgetSnapshot(snapshot,nowEpochMs=601000L)
+        assertEquals("",expired.studyRoom)
+        assertFalse(expired.hasCurrentStudyRecommendation(601000L))
+    }
 }

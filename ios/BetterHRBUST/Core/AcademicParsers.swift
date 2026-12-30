@@ -410,29 +410,60 @@ enum AcademicParsers {
     }
 
     static func parseClassroomDay(_ html: String, day: Int) -> [ClassroomRoom] {
-        guard let doc = try? SwiftSoup.parse(html) else { return [] }
-        var rooms: [ClassroomRoom] = []
-        let rows = (try? doc.select("table tr").array()) ?? []
-        for tr in rows {
-            let tds = (try? tr.select("td").array()) ?? []
-            guard tds.count >= 2 else { continue }
-            let name = text(tds, 0)
-            if name.isEmpty || name.contains("教室") { continue }
-            var occupancy: [ClassroomOccupancy] = []
-            for (idx, td) in tds.dropFirst().enumerated() {
-                let htmlCell = (try? td.html()) ?? ""
-                let bg = ((try? td.attr("bgcolor")) ?? "") + htmlCell
-                if bg.lowercased().contains("ff0000") || htmlCell.contains("课程") {
-                    occupancy.append(ClassroomOccupancy(day: day, start: idx + 1, span: 1, type: "course"))
-                } else if bg.lowercased().contains("ff6600") {
-                    occupancy.append(ClassroomOccupancy(day: day, start: idx + 1, span: 1, type: "exam"))
-                } else if bg.lowercased().contains("006600") || !((try? td.text()) ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
-                    occupancy.append(ClassroomOccupancy(day: day, start: idx + 1, span: 1, type: "occupied"))
+        parseClassroomDayResponse(html, fallbackDay: day).rooms
+    }
+
+    static func parseClassroomDayResponse(_ html: String, fallbackDay: Int = 0) -> ClassroomsDayResponse {
+        guard let doc=try? SwiftSoup.parse(html) else{return ClassroomsDayResponse()}
+        func rows(_ table: Element) -> [Element] {
+            table.children().array().flatMap { el -> [Element] in
+                if el.tagName()=="tr" {return [el]}
+                if ["tbody","thead","tfoot"].contains(el.tagName()) {
+                    return el.children().array().filter { $0.tagName()=="tr" }
                 }
+                return []
             }
-            rooms.append(ClassroomRoom(name: name, occupancy: occupancy))
         }
-        return rooms
+        let heading=((try? doc.select("table#title td div").first()?.text()) ?? "")
+        let w=heading.captureGroups(#"第\s*(\d+)\s*周"#)?.first.flatMap(Int.init) ?? 0
+        let groups=heading.captureGroups(#"(周[一二三四五六日])\s*[（(]\s*(\d{1,2}-\d{1,2})\s*[)）]"#)
+        let day=groups.flatMap{ $0.first }.flatMap{TimetableLogic.dayNames.firstIndex(of:$0)}.map{$0+1} ?? fallbackDay
+        let date=(groups?.count ?? 0)>=2 ? groups![1]:""
+        let head=heading.replacingOccurrences(of:#"\s*第\s*\d+\s*周[\s\S]*$"#,with:"",options:.regularExpression)
+        let meta=head.captureGroups(#"^(\d{4}(?:-\d{4})?\s*(?:春|夏|秋|冬)?)(.*)$"#)
+        var result=ClassroomsDayResponse(semester:meta?.first?.trimmingCharacters(in:.whitespacesAndNewlines) ?? "",
+            buildingName:(meta?.count ?? 0)>=2 ? meta![1].trimmingCharacters(in:.whitespacesAndNewlines):head,
+            week:w,day:day,date:date,dayVerified:groups != nil && w>0)
+        guard let table=try? doc.select("table.infolist_tab").first() else{return result}
+        for row in rows(table){
+            let cells=row.children().array().filter{$0.tagName()=="td"}
+            guard cells.count>=7 else{continue}
+            let name=text(cells,0)
+            guard !name.isEmpty else{continue}
+            let nested=try? cells[6].select("table").first()
+            let headerCells=nested.flatMap{rows($0).first}?.children().array().filter{["td","th"].contains($0.tagName())} ?? []
+            let occupancyCells=nested.flatMap{rows($0).dropFirst().first}?.children().array().filter{$0.tagName()=="td"} ?? []
+            let verified=headerCells.count==12 && occupancyCells.count==12 && occupancyCells.allSatisfy{
+                ["","1"].contains((try? $0.attr("colspan")) ?? "") && ["","1"].contains((try? $0.attr("rowspan")) ?? "")
+            }
+            var occupancy:[ClassroomOccupancy]=[]
+            for (index,cell) in occupancyCells.enumerated(){
+                let marker=try? cell.select("font[color]").first()
+                let color=(try? marker?.attr("color"))?.lowercased()
+                let value=((try? cell.text()) ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+                let kind:String
+                switch color{
+                case "#ff0000":kind="course"
+                case "#ff6600":kind="exam"
+                case "#006600":kind="other"
+                default:kind=(marker != nil || !value.isEmpty) ? "occupied":""
+                }
+                if !kind.isEmpty{occupancy.append(.init(day:day,start:index+1,span:1,type:kind))}
+            }
+            result.rooms.append(ClassroomRoom(name:name,occupancy:occupancy,roomType:text(cells,5),
+                seats:Int(text(cells,1)) ?? 0,scheduleCapacity:Int(text(cells,2)) ?? 0,occupancyVerified:verified))
+        }
+        return result
     }
 
     static func freeSlots(rooms: [ClassroomRoom], day: Int, minSpan: Int = 2) -> [FreeClassroomSlot] {

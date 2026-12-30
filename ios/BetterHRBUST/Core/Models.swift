@@ -59,6 +59,7 @@ struct TimetableResult: Codable, Equatable {
     var completeGrid: Bool? = nil
     var verifiedScope: TimetableAcademicScope? = nil
     var syncPairID: String? = nil
+    var studyPairConfirmed: Bool? = nil
 }
 
 struct TimetableCell: Codable, Equatable, Identifiable {
@@ -321,6 +322,27 @@ struct ClassroomRoom: Codable, Equatable, Identifiable {
     var occupancy: [ClassroomOccupancy]
     var roomType: String = ""
     var seats: Int = 0
+    var scheduleCapacity: Int? = nil
+    var occupancyVerified: Bool? = nil
+}
+struct ClassroomsDayResponse: Equatable {
+    var semester = ""
+    var buildingName = ""
+    var week = 0
+    var day = 0
+    var date = ""
+    var dayVerified = false
+    var rooms: [ClassroomRoom] = []
+}
+struct StudyClassroomQueryKey: Equatable {
+    let epoch: Int
+    let account: String
+    let studentId: String
+    let realm: String
+    let area: String
+    let building: String
+    let week: String
+    let day: String
 }
 
 struct FreeClassroomSlot: Equatable, Identifiable {

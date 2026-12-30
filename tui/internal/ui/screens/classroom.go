@@ -49,12 +49,14 @@ type Classroom struct {
 	focus components.Focus
 	win   components.Window
 
-	opts        campus.ClassroomQueryOptions
-	areaIdx     int
-	buildingIdx int
-	week        int
-	dayFilter   int // 0 = 整周汇总, 1..7 = 单日空闲筛选
-	minSpan     int // 2 = 连堂自习, 1 = 任意单节
+	opts                  campus.ClassroomQueryOptions
+	areaIdx               int
+	buildingIdx           int
+	week                  int
+	dayFilter             int // 0 = 整周汇总, 1..7 = 单日空闲筛选
+	minSpan               int // 2 = 连堂自习, 1 = 任意单节
+	studyOpen             bool
+	studyMin, studyBuffer int
 
 	loading bool
 	errText string
@@ -63,16 +65,18 @@ type Classroom struct {
 	summaries []academic.ClassroomRoomSummary
 
 	keys struct {
-		Area     key.Binding
-		Building key.Binding
-		PrevWeek key.Binding
-		NextWeek key.Binding
-		Day      key.Binding
-		Span     key.Binding
-		Refresh  key.Binding
-		Up       key.Binding
-		Down     key.Binding
-		Open     key.Binding
+		Area        key.Binding
+		Building    key.Binding
+		PrevWeek    key.Binding
+		NextWeek    key.Binding
+		Day         key.Binding
+		Span        key.Binding
+		Refresh     key.Binding
+		Up          key.Binding
+		Down        key.Binding
+		Open        key.Binding
+		Study       key.Binding
+		StudyBuffer key.Binding
 	}
 }
 
@@ -83,9 +87,10 @@ func NewClassroom(deps ui.Deps) ui.Screen {
 		week = 1
 	}
 	s := &Classroom{
-		deps:    deps,
-		week:    week,
-		minSpan: academic.ClassroomMinFreeSpan,
+		deps:     deps,
+		week:     week,
+		minSpan:  academic.ClassroomMinFreeSpan,
+		studyMin: 1, studyBuffer: 2,
 	}
 	s.ScreenID = ui.ScreenClassroom
 	s.ScreenTitle = "空教室"
@@ -99,6 +104,8 @@ func NewClassroom(deps ui.Deps) ui.Screen {
 	s.keys.Refresh = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "刷新"))
 	s.keys.Up = key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "上移"))
 	s.keys.Down = key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "下移"))
+	s.keys.Study = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "自习建议"))
+	s.keys.StudyBuffer = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "预留时间"))
 	s.keys.Open = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "详情"))
 	return s
 }
@@ -259,6 +266,12 @@ func (s *Classroom) Update(msg tea.Msg) (ui.Screen, tea.Cmd) {
 
 func (s *Classroom) handleKey(msg tea.KeyPressMsg) (ui.Screen, tea.Cmd) {
 	switch {
+	case key.Matches(msg, s.keys.Study):
+		s.studyOpen = !s.studyOpen
+		return s, nil
+	case key.Matches(msg, s.keys.StudyBuffer) && s.studyOpen:
+		s.studyBuffer = (s.studyBuffer + 1) % 4
+		return s, nil
 	case key.Matches(msg, s.keys.Refresh):
 		if len(s.opts.Areas) == 0 {
 			return s, s.fetchOptions()
@@ -297,6 +310,10 @@ func (s *Classroom) handleKey(msg tea.KeyPressMsg) (ui.Screen, tea.Cmd) {
 		s.recomputeSummaries()
 		return s, nil
 	case key.Matches(msg, s.keys.Span):
+		if s.studyOpen {
+			s.studyMin = (s.studyMin + 1) % 4
+			return s, nil
+		}
 		if s.minSpan == 2 {
 			s.minSpan = 1
 		} else {
@@ -328,11 +345,14 @@ func (s *Classroom) CycleFocus(delta int) bool {
 func (s *Classroom) FocusCount() int { return int(classroomPaneCount) }
 
 func (s *Classroom) Keys() []key.Binding {
-	return []key.Binding{s.keys.Area, s.keys.Building, s.keys.PrevWeek, s.keys.NextWeek, s.keys.Day, s.keys.Span, s.keys.Refresh}
+	return []key.Binding{s.keys.Area, s.keys.Building, s.keys.PrevWeek, s.keys.NextWeek, s.keys.Day, s.keys.Span, s.keys.Refresh, s.keys.Study}
 }
 
 func (s *Classroom) View() string {
 	th := s.deps.Themes.Get()
+	if s.studyOpen {
+		return s.renderStudy(th)
+	}
 	if s.Width < 64 || s.Height < 14 {
 		return s.renderList(th, s.Width, s.Height)
 	}
@@ -351,7 +371,7 @@ func (s *Classroom) renderList(th theme.Theme, width, height int) string {
 		scope = weekdays[s.dayFilter-1]
 	}
 	sub := fmt.Sprintf("第%d周 · %s · >=%d节", s.week, scope, s.minSpan)
-	footer := fmt.Sprintf("a:%s  b:%s  [/]周次  d:整周/单日  m:连堂",
+	footer := fmt.Sprintf("a:%s  b:%s  [/]周次  d:整周/单日  m:连堂  s:自习",
 		s.currentAreaName(), s.currentBuildingName())
 
 	var body string

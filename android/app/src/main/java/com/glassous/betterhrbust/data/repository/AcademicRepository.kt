@@ -5,6 +5,7 @@ import com.glassous.betterhrbust.core.database.*
 import com.glassous.betterhrbust.core.util.LegacyTimetableScope
 import com.glassous.betterhrbust.core.util.LegacyTimetableItem
 import com.glassous.betterhrbust.core.util.TimetableLegacyRecovery
+import com.glassous.betterhrbust.core.util.StudyPersonalSnapshot
 import com.glassous.betterhrbust.core.util.OfficialScheduleDiff
 import com.glassous.betterhrbust.core.util.officialScheduleKey
 import java.time.LocalDate
@@ -1155,12 +1156,33 @@ class AcademicRepository(
             val journal = OfficialScheduleDiff.advance(table.officialJournal, scope.officialScheduleKey, table.cells)
                 ?: return@withTransaction false
             if (verifiedOfficialScope() != scope) return@withTransaction false
-            if (journal != table.officialJournal) {
-                database.timetableDao().insert(entity.copy(json = json.encodeToString(table.copy(officialJournal = journal))))
+            if (journal != table.officialJournal || !table.studyPairConfirmed) {
+                database.timetableDao().insert(entity.copy(json = json.encodeToString(table.copy(officialJournal = journal, studyPairConfirmed = true))))
                 if (verifiedOfficialScope() != scope) throw AccountSwitchedException()
             }
             true
         }
+
+    private suspend fun readStudyPersonalSnapshot(account: String, studentId: String, loginAt: Long): StudyPersonalSnapshot? =
+        database.withTransaction {
+            val scope = verifiedOfficialScope() ?: return@withTransaction null
+            if (scope.account != account || scope.studentId != studentId || scope.loginAt != loginAt) return@withTransaction null
+            val table = getCachedTimetableOnce(studentId) ?: return@withTransaction null
+            val base = table.verifiedBaseCells ?: return@withTransaction null
+            if (!table.studyPairConfirmed || !table.completeGrid || table.officialPairToken.isBlank()) return@withTransaction null
+            val exams = getCachedExamsOnce(studentId) ?: return@withTransaction null
+            val overrides = getTimetableOverridesSnapshot(studentId)
+            if (verifiedOfficialScope() != scope) return@withTransaction null
+            StudyPersonalSnapshot(scope,base,overrides,exams)
+        }
+
+    fun observeStudyPersonalSnapshot(account: String, studentId: String, loginAt: Long): Flow<StudyPersonalSnapshot?> {
+        if (account.isBlank() || studentId.isBlank() || loginAt <= 0) return kotlinx.coroutines.flow.flowOf(null)
+        return combine(database.timetableDao().getTimetable(studentId),database.examDao().getExams(studentId),
+            database.timetableOverrideDao().getOverrides(studentId),database.profileDao().getProfile(account),prefs.preferencesFlow) { _,_,_,_,_ ->
+            readStudyPersonalSnapshot(account,studentId,loginAt)
+        }
+    }
 
     suspend fun setOfficialScheduleRead(expected: LegacyTimetableScope, revision: String, read: Boolean): Boolean =
         database.withTransaction {

@@ -352,6 +352,12 @@ func buildClassroomsView(c *ui.Context, s *app.State) {
 		loadStatus(c, "classroom-buildings-progress", "正在加载教学楼列表", &cs.Buildings)
 		loadStatus(c, "classroom-week-progress", "正在查询整周教室占用", &cs.Schedule)
 
+		campusName := "校区待选"
+		if cs.Area >= 0 && cs.Area < len(areas) {
+			campusName = areas[cs.Area]
+		}
+		buildStudyRecommendation(c, s, currentWeekNum, campusName, currentBuildingName)
+
 		if !cs.Schedule.Ready {
 			if !cs.Options.Busy && !cs.Buildings.Busy && !cs.Schedule.Busy {
 				theme.EmptyStateCard(

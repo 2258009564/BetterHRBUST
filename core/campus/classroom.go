@@ -43,6 +43,7 @@ type ClassroomDaySchedule struct {
 	Week         int                      `json:"week"`
 	Day          int                      `json:"day"`
 	Date         string                   `json:"date"`
+	DayVerified  bool                     `json:"dayVerified,omitempty"`
 	Rooms        []academic.ClassroomRoom `json:"rooms"`
 }
 
@@ -180,14 +181,15 @@ func ParseClassroomDaySchedule(rawHTML string, fallbackDay int) ClassroomDaySche
 		id := strings.TrimPrefix(strings.TrimSpace(attrOf(row, "id")), "tr")
 		nested := queryFirst(cells[6], "table")
 		schedule.Rooms = append(schedule.Rooms, academic.ClassroomRoom{
-			ID:               id,
-			Name:             name,
-			Seats:            parseOptionalInt(collapseSpace(nodeText(cells[1]))),
-			ScheduleCapacity: parseOptionalInt(collapseSpace(nodeText(cells[2]))),
-			ExamCapacity:     parseOptionalInt(collapseSpace(nodeText(cells[3]))),
-			DeskType:         collapseSpace(nodeText(cells[4])),
-			RoomType:         collapseSpace(nodeText(cells[5])),
-			Occupancy:        parseNestedOccupancy(nested, effectiveDay),
+			ID:                id,
+			Name:              name,
+			Seats:             parseOptionalInt(collapseSpace(nodeText(cells[1]))),
+			ScheduleCapacity:  parseOptionalInt(collapseSpace(nodeText(cells[2]))),
+			ExamCapacity:      parseOptionalInt(collapseSpace(nodeText(cells[3]))),
+			DeskType:          collapseSpace(nodeText(cells[4])),
+			RoomType:          collapseSpace(nodeText(cells[5])),
+			Occupancy:         parseNestedOccupancy(nested, effectiveDay),
+			OccupancyVerified: verifiedOccupancyGrid(nested),
 		})
 	}
 	return schedule
@@ -205,6 +207,7 @@ func parseScheduleHeading(doc *html.Node, fallbackDay int) ClassroomDaySchedule 
 		day = weekdayTextIndex(m[1])
 		date = m[2]
 	}
+	verified := day > 0 && week > 0 && date != ""
 	if day == 0 {
 		day = fallbackDay
 	}
@@ -222,6 +225,7 @@ func parseScheduleHeading(doc *html.Node, fallbackDay int) ClassroomDaySchedule 
 		Week:         week,
 		Day:          day,
 		Date:         date,
+		DayVerified:  verified,
 	}
 }
 
@@ -231,6 +235,35 @@ func parseOptionalInt(text string) int {
 		return 0
 	}
 	return n
+}
+
+func verifiedOccupancyGrid(nested *html.Node) bool {
+	if nested == nil {
+		return false
+	}
+	rows := tableRows(nested)
+	if len(rows) < 2 {
+		return false
+	}
+	headerCount := 0
+	for _, child := range elementChildren(rows[0]) {
+		if child.Data == "td" || child.Data == "th" {
+			headerCount++
+		}
+	}
+	cells := rowCells(rows[1])
+	if headerCount != 12 || len(cells) != 12 {
+		return false
+	}
+	for _, cell := range cells {
+		if span := strings.TrimSpace(attrOf(cell, "colspan")); span != "" && span != "1" {
+			return false
+		}
+		if rowspan := strings.TrimSpace(attrOf(cell, "rowspan")); rowspan != "" && rowspan != "1" {
+			return false
+		}
+	}
+	return true
 }
 
 func parseNestedOccupancy(nested *html.Node, day int) []academic.ClassroomOccupancy {

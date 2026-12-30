@@ -71,6 +71,7 @@ private data class RoomSummary(
 
 private val WEEKDAY_TEXTS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 private const val ROOM_COLUMN_WIDTH = 108
+private data class StudyDayRequest(val account:String,val studentId:String,val loginAt:Long,val realm:String,val area:String,val building:String,val week:Int,val day:Int)
 
 @Composable
 fun ClassroomsScreen(
@@ -81,6 +82,8 @@ fun ClassroomsScreen(
     val academicRepo = remember { app.academicRepository }
     val authRepo = remember { app.authRepository }
     val prefsManager = remember { app.preferencesManager }
+    val syncManager = remember { app.syncManager }
+    val isSyncing by syncManager.isSyncing.collectAsState()
     val prefs by prefsManager.preferencesFlow.collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
 
@@ -100,6 +103,21 @@ fun ClassroomsScreen(
 
     var schedule by remember { mutableStateOf<ClassroomDaySchedule?>(null) }
     val daySchedules = remember { mutableStateMapOf<Int, ClassroomDaySchedule>() }
+    val studyRequests = remember { mutableStateMapOf<Int, StudyDayRequest>() }
+    val studyFetchedAt = remember { mutableStateMapOf<Int,Long>() }
+    fun studyRequest(day:Int):StudyDayRequest {
+        val p=prefs
+        return StudyDayRequest(p?.username.orEmpty(),p?.studentId.orEmpty(),p?.lastLoginAt ?: 0L,p?.academicBaseUrl.orEmpty(),
+            selectedArea,selectedBuilding,selectedWeek,day)
+    }
+    val studyAccount=prefs?.username.orEmpty()
+    val studyStudent=prefs?.studentId.orEmpty()
+    val studyLogin=prefs?.lastLoginAt ?: 0L
+    val studySource by androidx.compose.runtime.key(studyAccount,studyStudent,studyLogin) {
+        remember(studyAccount,studyStudent,studyLogin) {
+            academicRepo.observeStudyPersonalSnapshot(studyAccount,studyStudent,studyLogin)
+        }.collectAsState(initial=null)
+    }
     var weekLoaded by remember { mutableStateOf(false) }
     var dataVersion by remember { mutableIntStateOf(0) }
 
@@ -116,6 +134,8 @@ fun ClassroomsScreen(
 
     fun resetDayCache() {
         daySchedules.clear()
+        studyRequests.clear()
+        studyFetchedAt.clear()
         weekLoaded = false
         weekProgress = 0
         dataVersion++
@@ -145,29 +165,37 @@ fun ClassroomsScreen(
         }
     }
 
-    suspend fun queryDay() {
-        val building = selectedBuilding
-        if (building.isBlank() || selectedWeek <= 0) return
-        if (daySchedules[selectedDay] != null) {
-            schedule = daySchedules[selectedDay]
+    suspend fun queryDay(force:Boolean=false) {
+        val request = studyRequest(selectedDay)
+        if (request.building.isBlank() || request.week <= 0) return
+        if (!force && daySchedules[request.day] != null && studyRequests[request.day] == request) {
+            schedule = daySchedules[request.day]
             return
         }
         if (isLoadingSchedule) return
         isLoadingSchedule = true
+        studyRequests.remove(request.day)
+        studyFetchedAt.remove(request.day)
         error = ""
         val result = guardedCall {
-            academicRepo.getClassroomDaySchedule(selectedArea, building, selectedWeek, selectedDay).last()
+            academicRepo.getClassroomDaySchedule(request.area, request.building, request.week, request.day).last()
         }
-        when (result) {
-            is Resource.Success -> {
-                schedule = result.data
-                daySchedules[selectedDay] = result.data
-                dataVersion++
+        if (studyRequest(request.day)==request) {
+            when (result) {
+                is Resource.Success -> {
+                    daySchedules[request.day] = result.data
+                    studyRequests[request.day] = request
+                    studyFetchedAt[request.day] = System.currentTimeMillis()
+                    if(selectedDay==request.day)schedule = result.data
+                    dataVersion++
+                }
+                is Resource.Error -> if(selectedDay==request.day) error = result.message
+                else -> Unit
             }
-            is Resource.Error -> error = result.message
-            else -> Unit
         }
         isLoadingSchedule = false
+        if (selectedDay != request.day || studyRequest(selectedDay).building != request.building ||
+            studyRequest(selectedDay).week != request.week) queryDay()
     }
 
     suspend fun selectArea(aid: String) {
@@ -236,15 +264,19 @@ fun ClassroomsScreen(
         isWeekLoading = true
         weekProgress = 0
         error = ""
+        val initial = studyRequest(selectedDay)
         for (day in 1..7) {
-            if (daySchedules[day] == null) {
+            val request = initial.copy(day=day)
+            if(studyRequest(day)!=request){isWeekLoading=false;return}
+            if (daySchedules[day] == null || studyRequests[day]!=request) {
                 val result = guardedCall {
                     academicRepo
-                        .getClassroomDaySchedule(selectedArea, selectedBuilding, selectedWeek, day)
+                        .getClassroomDaySchedule(request.area, request.building, request.week, day)
                         .last()
                 }
+                if(studyRequest(day)!=request){isWeekLoading=false;return}
                 when (result) {
-                    is Resource.Success -> daySchedules[day] = result.data
+                    is Resource.Success -> {daySchedules[day] = result.data;studyRequests[day]=request;studyFetchedAt[day]=System.currentTimeMillis()}
                     is Resource.Error -> {
                         error = result.message
                         isWeekLoading = false
@@ -420,7 +452,7 @@ fun ClassroomsScreen(
                         selectedDay = day
                         coroutineScope.launch { queryDay() }
                     },
-                    onQuery = { coroutineScope.launch { queryDay() } },
+                    onQuery = { coroutineScope.launch { queryDay(force=true) } },
                     onToday = {
                         selectedWeek = (prefs?.currentTeachingWeek ?: selectedWeek)
                             .coerceIn(weeks.firstOrNull() ?: 1, weeks.lastOrNull() ?: 26)
@@ -430,6 +462,21 @@ fun ClassroomsScreen(
                         coroutineScope.launch { queryDay() }
                     },
                     onLoadWeek = { coroutineScope.launch { loadWeek() } }
+                )
+            }
+
+            item {
+                val currentRequest = studyRequest(selectedDay)
+                val verifiedSchedule = schedule?.takeIf { !sessionExpired && prefs?.sessionExpired != true && studyRequests[selectedDay] == currentRequest }
+                StudyRecommendationPanel(
+                    source=studySource, schedule=verifiedSchedule, week=selectedWeek, day=selectedDay,
+                    campus=areas.firstOrNull{it.id==selectedArea}?.name.orEmpty(),building=buildingName,
+                    loading=isLoadingSchedule||isWeekLoading,syncing=isSyncing,queriedAt=studyFetchedAt[selectedDay] ?: 0L,
+                    onRefresh={coroutineScope.launch {syncManager.syncAll(manual=true)}},
+                    onResult={result,source->
+                        if (com.glassous.betterhrbust.core.util.StudyWatchPreviewRegistry.publish(result,source,
+                            studyFetchedAt[selectedDay] ?: 0L)) com.glassous.betterhrbust.widget.TimetableWidgetUpdater.refreshAsync()
+                    }
                 )
             }
 
