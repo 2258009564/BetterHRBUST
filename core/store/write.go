@@ -110,6 +110,7 @@ func (w *Writer) applyLocked(patch Patch) (WriteReport, error) {
 			patch.Set = sets
 		}
 	}
+	patch = addOfficialScheduleJournal(raw, patch)
 	for key, value := range patch.Set {
 		raw[key] = value
 		report.Written++

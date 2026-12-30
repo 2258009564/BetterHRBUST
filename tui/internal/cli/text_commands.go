@@ -33,6 +33,14 @@ func runTextCommand(out, errOut *Printer, opts Options, service *query.Service, 
 	case "timetable":
 		renderTimetableText(out, service, service.Timetable(opts.Query))
 		return store.ExitOK
+	case "schedule-changes":
+		value, err := readScheduleChanges(service, opts.ScheduleRead)
+		if err != nil {
+			errOut.Line(err.Error())
+			return store.ExitError
+		}
+		renderOfficialChangesText(out, value)
+		return store.ExitOK
 	case "scores":
 		renderScoresText(out, service, service.Scores(opts.Query))
 		return store.ExitOK

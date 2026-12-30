@@ -78,7 +78,11 @@ data class StatusChange(
 data class TimetableResult(
     val cells: List<TimetableCell> = emptyList(),
     val unarranged: List<UnarrangedCourse> = emptyList(),
-    val completeGrid: Boolean = false
+    val completeGrid: Boolean = false,
+    // Only populated when both actual school tables were retrieved in the same run.
+    val officialPairToken: String = "",
+    val verifiedBaseCells: List<TimetableCell>? = null,
+    val officialJournal: OfficialScheduleJournal? = null
 )
 
 @Serializable
@@ -449,4 +453,38 @@ data class NoticeItem(
     val title: String,
     val content: String,
     val date: String
+)
+
+
+@Serializable
+data class OfficialScheduleRow(
+    val courseName:String,
+    val courseSeq:String,
+    val teacher:String,
+    val hoursType:String,
+    val day:Int,
+    val sectionIndex:Int,
+    val weeks:String,
+    val location:String
+) {
+    fun valid():Boolean = courseName.isNotBlank() && day in 1..7 && sectionIndex in 1..6
+}
+
+@Serializable
+data class OfficialScheduleJournal(
+    val version:Int=1,
+    val scope:String,
+    val reference:List<OfficialScheduleRow>,
+    val latest:List<OfficialScheduleRow>,
+    val read:Boolean
+) {
+    fun valid():Boolean=version==1&&scope.isNotBlank()&&reference.all{it.valid()}&&latest.all{it.valid()}
+}
+
+@Serializable
+data class OfficialScheduleChange(
+    val label:String,
+    val before:OfficialScheduleRow?=null,
+    val after:OfficialScheduleRow?=null,
+    val notes:List<String>?=null
 )

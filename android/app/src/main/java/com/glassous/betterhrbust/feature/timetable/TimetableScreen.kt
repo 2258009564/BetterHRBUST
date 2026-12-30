@@ -110,6 +110,7 @@ import com.glassous.betterhrbust.core.util.TimetableOverrides
 import com.glassous.betterhrbust.core.util.LegacyTimetableScope
 import com.glassous.betterhrbust.core.util.LegacyTimetableItem
 import com.glassous.betterhrbust.core.util.TimetableLegacyRecovery
+import com.glassous.betterhrbust.core.util.OfficialScheduleDiff
 import com.glassous.betterhrbust.data.repository.AccountSwitchedException
 import com.glassous.betterhrbust.data.repository.Resource
 import com.glassous.betterhrbust.widget.TimetableWidgetUpdater
@@ -256,6 +257,22 @@ fun TimetableScreen(
         }
     } else null
     var legacyRestoring by remember(studentId) { mutableStateOf(false) }
+    val storedOfficialJournal by key(studentId, prefs?.username, prefs?.lastLoginAt) {
+        remember(studentId, prefs?.username) { academicRepo.observeOfficialScheduleJournal(studentId, prefs?.username.orEmpty()) }.collectAsState(initial = null)
+    }
+    val officialScope = prefs?.takeIf { storedOfficialJournal != null }?.let {
+        LegacyTimetableScope.capture(it.username, it.username, it.studentId, it.lastLoginAt, it.year, it.term,
+            it.connectionMode, it.lastFullSyncDate, LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")))
+    }
+    val officialJournal = OfficialScheduleDiff.visible(storedOfficialJournal, officialScope)
+    val officialChanges = remember(officialJournal, timetableOverrides, officialScope) {
+        officialJournal?.let { journal ->
+            OfficialScheduleDiff.changes(journal, TimetableOverrides.scopeToSemester(timetableOverrides, officialScope?.semesterId))
+        }.orEmpty()
+    }
+    var showOfficialChanges by remember(officialScope) { mutableStateOf(false) }
+    var officialReadBusy by remember(officialScope) { mutableStateOf(false) }
+
     val activeTeachingWeek = prefs?.teachingWeekOn(today)
     val maxTeachingWeek = prefs?.semesterTeachingWeeks ?: 20
     val currentWeek = (activeTeachingWeek ?: prefs?.currentTeachingWeek ?: 1).coerceIn(1, maxTeachingWeek)
@@ -1127,6 +1144,35 @@ fun TimetableScreen(
                         )
                     }
 
+                if (officialJournal != null && officialChanges.isNotEmpty()) {
+                    OfficialScheduleChangesEntry(
+                        officialJournal, officialChanges.size, onClick = { showOfficialChanges = true },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
+                            .padding(top = if (isLessonView) LocalTopContentInset.current else 0.dp)
+                    )
+                }
+                if (showOfficialChanges) {
+                    OfficialScheduleChangesSheet(officialJournal, officialChanges, officialReadBusy,
+                        onDismiss = { showOfficialChanges = false },
+                        onRead = { seen ->
+                            val expected = officialScope
+                            if (expected != null && !officialReadBusy) {
+                                officialReadBusy = true
+                                coroutineScope.launch {
+                                    try {
+                                        if (academicRepo.setOfficialScheduleRead(expected, OfficialScheduleDiff.revision(seen), !seen.read)) {
+                                            TimetableWidgetUpdater.refreshAsync()
+                                        } else notifyMessage("课表变更已有更新，请重新查看后确认")
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        notifyMessage("课表变更状态未能保存，请重试")
+                                    } finally { officialReadBusy = false }
+                                }
+                            }
+                        })
+                }
+
                 if (isLessonView) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         val result = timetableResult
@@ -1154,7 +1200,7 @@ fun TimetableScreen(
                                 nowMinutes = nowMinutes,
                                 currentWeek = currentWeek,
                                 isDark = isDark,
-                                topSafeInset = LocalTopContentInset.current + 20.dp,
+                                topSafeInset = if (officialChanges.isNotEmpty()) 12.dp else LocalTopContentInset.current + 20.dp,
                                 bottomSafeInset = LocalBottomContentInset.current + 6.dp,
                                 controller = lessonDeckController,
                                 modifier = Modifier.fillMaxSize()

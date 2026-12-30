@@ -243,7 +243,7 @@ object AcademicParsers {
         )
     }
 
-    fun parseTimetable(html: String): TimetableResult {
+    fun parseTimetable(html: String, expectedRows: Int = 6): TimetableResult {
         val doc: Document = Jsoup.parse(html)
         val cells = mutableListOf<TimetableCell>()
         val unarranged = mutableListOf<UnarrangedCourse>()
@@ -252,7 +252,7 @@ object AcademicParsers {
         val table = doc.selectFirst("table#timetable")
         if (table != null) {
             val rows = table.select("tr.infolist_hr_common")
-            completeGrid = rows.size == 6 && rows.all { row ->
+            completeGrid = expectedRows in setOf(6, 12) && rows.size == expectedRows && rows.all { row ->
                 val columns = row.select("td")
                 columns.size == 7 && columns.withIndex().all { (i, cell) ->
                     cell.id().startsWith("${i + 1}-") && cell.attr("colspan") in listOf("", "1") &&

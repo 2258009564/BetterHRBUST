@@ -47,8 +47,9 @@ type Options struct {
 	Screen      string
 
 	// 命令与查询选项
-	Command string
-	Query   query.Options
+	Command      string
+	Query        query.Options
+	ScheduleRead *bool
 
 	// skill / path 专用选项
 	Save       string
@@ -61,6 +62,7 @@ var commandAliases = map[string]string{
 	"status": "status", "状态": "status",
 	"summary": "summary", "dashboard": "summary", "overview": "summary", "概览": "summary",
 	"timetable": "timetable", "schedule": "timetable", "课表": "timetable", "课程表": "timetable",
+	"schedule-changes": "schedule-changes", "课表变更": "schedule-changes",
 	"scores": "scores", "score": "scores", "成绩": "scores",
 	"exams": "exams", "exam": "exams", "考试": "exams",
 	"plan": "plan", "program": "plan", "培养方案": "plan",
@@ -79,7 +81,7 @@ var commandAliases = map[string]string{
 }
 
 var dataCommands = map[string]bool{
-	"summary": true, "timetable": true, "scores": true, "exams": true,
+	"summary": true, "timetable": true, "schedule-changes": true, "scores": true, "exams": true,
 	"plan": true, "notices": true, "profile": true, "courses": true,
 }
 
@@ -266,6 +268,12 @@ func ParseFlags(mode EntryMode, argv []string) (Options, error) {
 			}
 			opts.Query.Property = &property
 			index = next
+		case "--mark-read", "--undo-read":
+			if hasInline || opts.ScheduleRead != nil {
+				return opts, fmt.Errorf("只能选择一种课表变更确认操作")
+			}
+			value := name == "--mark-read"
+			opts.ScheduleRead = &value
 		case "--save":
 			value, next, err := optionValue(argv, index, inline, hasInline, name)
 			if err != nil {
@@ -326,6 +334,9 @@ func ParseFlags(mode EntryMode, argv []string) (Options, error) {
 		opts.Help = true
 		opts.Command = ""
 		return opts, nil
+	}
+	if opts.ScheduleRead != nil && opts.Command != "schedule-changes" {
+		return opts, fmt.Errorf("课表变更确认选项只能与 schedule-changes 一起使用")
 	}
 	if err := opts.Query.Validate(); err != nil {
 		return opts, err
@@ -391,6 +402,7 @@ func PrintHelp(out *Printer, mode EntryMode) {
 	out.Line("  status                    登录状态、本地数据与上次同步时间")
 	out.Line("  summary                   概览：身份、当日课程、近期考试、学业指标")
 	out.Line("  timetable                 课程表（默认当前教学周）")
+	out.Line("  schedule-changes          教务课表变更（--mark-read / --undo-read）")
 	out.Line("  scores                    成绩与 GPA（必修课口径，与图形界面一致）")
 	out.Line("  exams                     考试日程（默认近期安排）")
 	out.Line("  plan                      培养方案与学分进度")

@@ -10,6 +10,8 @@ import com.glassous.betterhrbust.core.model.TimetableResult
 import com.glassous.betterhrbust.core.parser.AcademicParsers
 import com.glassous.betterhrbust.core.ui.theme.CourseColorPalette
 import com.glassous.betterhrbust.core.util.TimetableOverrides
+import com.glassous.betterhrbust.core.util.OfficialScheduleDiff
+import com.glassous.betterhrbust.core.util.LegacyTimetableScope
 import com.glassous.betterhrbust.feature.timetable.SectionMode
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
@@ -30,7 +32,10 @@ data class WidgetSnapshot(
     val hasUpcomingExams: Boolean,
     val isWinterHoliday: Boolean,
     val message: String,
-    val upcomingExams: List<com.glassous.betterhrbust.core.model.ExamItem> = emptyList()
+    val upcomingExams: List<com.glassous.betterhrbust.core.model.ExamItem> = emptyList(),
+    val scheduleChangeCount: Int = 0,
+    val scheduleChangesUnread: Boolean = false,
+    val scheduleChangePreview: String = ""
 ) {
     val isHolidayEgg: Boolean get() = semesterCoursesFinished && !hasUpcomingExams
 }
@@ -74,6 +79,15 @@ object WidgetDataSource {
         val overrideEntity=if(verified)app.database.timetableOverrideDao().getOverrides(prefs.studentId).first() else null
         val overrides=overrideEntity?.let { runCatching { json.decodeFromString<TimetableOverridesPayload>(it.json) }.getOrNull() } ?: TimetableOverridesPayload()
         val scopedOverrides = TimetableOverrides.scopeToSemester(overrides, semesterScope?.semesterId)
+        val changeScope = if (verified) LegacyTimetableScope.capture(prefs.username, prefs.username, prefs.studentId,
+            prefs.lastLoginAt, prefs.year, prefs.term, prefs.connectionMode, prefs.lastFullSyncDate,
+            LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))) else null
+        val changeJournal = OfficialScheduleDiff.visible(table?.officialJournal, changeScope)
+        val officialChanges = changeJournal?.let { OfficialScheduleDiff.changes(it.reference, it.latest) }.orEmpty()
+        val changePreview = officialChanges.firstOrNull()?.let { change ->
+            (change.after ?: change.before)?.courseName.orEmpty() + " · " + change.label
+        }.orEmpty()
+
         val examEntity=if(verified)app.database.examDao().getExams(prefs.studentId).first() else null
         val exams=examEntity?.let { runCatching { AcademicParsers.refreshExamCountdown(json.decodeFromString<List<com.glassous.betterhrbust.core.model.ExamItem>>(it.json)) }.getOrNull() }.orEmpty()
         val nextWeek=prefs.teachingWeekOn(date.plusDays(1))
@@ -135,6 +149,10 @@ object WidgetDataSource {
         }
         val hasExams=com.glassous.betterhrbust.core.util.ScheduleAdvance.hasUpcomingExams(exams)
         val winter=com.glassous.betterhrbust.core.util.ScheduleAdvance.isWinterOn(date)
+        val currentPrefs = app.preferencesManager.preferencesFlow.first()
+        if (currentPrefs.username != prefs.username || currentPrefs.studentId != prefs.studentId ||
+            currentPrefs.lastLoginAt != prefs.lastLoginAt || currentPrefs.currentSemesterId != prefs.currentSemesterId ||
+            currentPrefs.academicBaseUrl != prefs.academicBaseUrl) return null
         return WidgetSnapshot(
             prefs = prefs,
             date = date,
@@ -149,7 +167,10 @@ object WidgetDataSource {
             hasUpcomingExams = hasExams,
             isWinterHoliday = winter,
             message = message,
-            upcomingExams = exams.filter { it.isUpcoming }
+            upcomingExams = exams.filter { it.isUpcoming },
+            scheduleChangeCount = officialChanges.size,
+            scheduleChangesUnread = officialChanges.isNotEmpty() && changeJournal?.read == false,
+            scheduleChangePreview = changePreview
         )
     }
 }

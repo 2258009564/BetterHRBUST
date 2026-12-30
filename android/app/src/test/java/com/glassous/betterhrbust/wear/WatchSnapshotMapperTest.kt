@@ -5,6 +5,8 @@ import com.glassous.betterhrbust.core.model.ExamItem
 import com.glassous.betterhrbust.wear.contract.WatchSnapshot
 import com.glassous.betterhrbust.widget.WidgetCourse
 import com.glassous.betterhrbust.widget.WidgetSnapshot
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -72,5 +74,20 @@ class WatchSnapshotMapperTest {
         )
         val mapped = WatchSnapshotMapper.fromWidgetSnapshot(snapshot)
         assertEquals(WatchSnapshot.HOLIDAY_WINTER, mapped.holidayState)
+    }
+
+    @Test
+    fun `maps official schedule changes without requiring watch-side edits`() {
+        val snapshot = WidgetSnapshot(
+            prefs = AppPreferences(), date = LocalDate.of(2026, 12, 30), time = LocalTime.NOON,
+            week = 17, today = emptyList(), tomorrow = emptyList(), tomorrowUnknown = false,
+            dayAfterTomorrow = emptyList(), dayAfterTomorrowUnknown = false, semesterCoursesFinished = false,
+            hasUpcomingExams = false, isWinterHoliday = false, message = "",
+            scheduleChangeCount = 2, scheduleChangesUnread = true, scheduleChangePreview = "算法 · 教室调整")
+        val mapped = WatchSnapshotMapper.fromWidgetSnapshot(snapshot)
+        assertEquals(2, mapped.scheduleChangeCount)
+        assertTrue(mapped.scheduleChangesUnread)
+        assertEquals("算法 · 教室调整", mapped.scheduleChangePreview)
+        assertFalse(WatchSnapshotMapper.fromWidgetSnapshot(snapshot.copy(scheduleChangesUnread = false)).scheduleChangesUnread)
     }
 }

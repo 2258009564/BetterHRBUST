@@ -7,6 +7,7 @@ struct TimetableView: View {
 
     @State private var showWeekPicker = false
     @State private var showOptions = false
+    @State private var showOfficialChanges = false
     @State private var optionsScope: TimetableAcademicScope?
     @State private var legacyToRestore: TimetableLegacyItem?
     @State private var restoreError = ""
@@ -57,6 +58,35 @@ struct TimetableView: View {
     var body: some View {
         VStack(spacing: 0) {
             AppStatusBannerBar()
+
+            if let journal = app.visibleOfficialScheduleJournal, !app.officialScheduleChanges.isEmpty {
+                Button {
+                    showOfficialChanges = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "calendar.badge.clock")
+                            .foregroundStyle(AppTheme.brand)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("教务课表变更 · \(app.officialScheduleChanges.count) 项")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text("对照原安排与新安排")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        StatusPill(text: journal.read ? "已读" : "未读", color: journal.read ? .secondary : AppTheme.brand)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 5)
+                .accessibilityLabel("教务课表变更，\(app.officialScheduleChanges.count)项，\(journal.read ? "已读" : "未读")")
+            }
 
             if app.timetableViewMode != .lesson {
                 controlBar
@@ -169,6 +199,9 @@ struct TimetableView: View {
         }
         .sheet(isPresented: $showOptions) {
             optionsSheet
+        }
+        .sheet(isPresented: $showOfficialChanges) {
+            OfficialScheduleChangesSheet()
         }
         .inspector(isPresented: Binding(
             get: { isRegularWidth && app.timetableViewMode != .day && selectedCell != nil },
